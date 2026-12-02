@@ -118,7 +118,7 @@ function processMessage_(msg, root, labels, stats) {
 
 /** 添付を1件保存する。戻り値: 'saved' | 'skipped' | 'failed' */
 function saveAttachment_(att, folder, fileName) {
-  if (folder.getFilesByName(fileName).hasNext()) return 'skipped'; // 保存済み
+  if (findLive_(folder.getFilesByName(fileName))) return 'skipped'; // 保存済み
 
   try {
     if (att.source === 'DRIVE_FILE' && att.driveDataRef) {
@@ -144,10 +144,18 @@ function saveAttachment_(att, folder, fileName) {
 function getFolderPath_(root, parts) {
   let folder = root;
   for (const name of parts) {
-    const it = folder.getFoldersByName(name);
-    folder = it.hasNext() ? it.next() : folder.createFolder(name);
+    folder = findLive_(folder.getFoldersByName(name)) || folder.createFolder(name);
   }
   return folder;
+}
+
+/** ゴミ箱に入っていない最初の1件を返す（ゴミ箱の中のものも検索に出てくるため） */
+function findLive_(it) {
+  while (it.hasNext()) {
+    const item = it.next();
+    if (!item.isTrashed()) return item;
+  }
+  return null;
 }
 
 function getSpaceName_() {
