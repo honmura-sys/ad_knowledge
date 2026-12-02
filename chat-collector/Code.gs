@@ -198,3 +198,57 @@ function resetCheckpoint() {
   props.deleteProperty('LABELS');
   Logger.log('チェックポイントをリセットしました');
 }
+
+// ---- 調査用（エディタから手動で実行） ----
+
+/**
+ * 画像・動画つきの投稿を調べ、どんな書き方で投稿されているかをログに出す。
+ * 他の媒体の振り分けルールを作るための材料にする（ファイルは保存しない）。
+ */
+function surveyPosts() {
+  const space = getSpaceName_();
+  const lastText = {}; // sender -> { text, time }
+  const byText = {};   // 投稿文 -> { count, first, last }
+  const stations = {}; // 「○○駅」 -> 件数
+
+  let pageToken;
+  do {
+    const opts = { pageSize: 100, orderBy: 'createTime ASC' };
+    if (pageToken) opts.pageToken = pageToken;
+    const res = Chat.Spaces.Messages.list(space, opts);
+    for (const msg of res.messages || []) {
+      const text = (msg.text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+      const sender = (msg.sender && msg.sender.name) || 'unknown';
+      const time = new Date(msg.createTime);
+      if (text) lastText[sender] = { text: text, time: time.getTime() };
+
+      (text.match(/[一-龠ぁ-んァ-ヶA-Za-z]{1,6}駅/g) || []).forEach((s) => {
+        stations[s] = (stations[s] || 0) + 1;
+      });
+
+      const media = (msg.attachment || []).filter((a) => /^(image|video)\//.test(a.contentType || ''));
+      if (media.length === 0) continue;
+
+      // 本文がなければ、30分以内の同じ人の直前の投稿文を使う
+      let t = text;
+      const last = lastText[sender];
+      if (!t && last && time.getTime() - last.time <= CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000) {
+        t = '（直前）' + last.text;
+      }
+      const key = (t || '（本文なし）').slice(0, 60);
+      const day = Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd');
+      const e = byText[key] || (byText[key] = { count: 0, first: day, last: day });
+      e.count += media.length;
+      e.last = day;
+    }
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+
+  Logger.log('===== 出てきた駅名（件数） =====');
+  Object.keys(stations).sort((a, b) => stations[b] - stations[a])
+    .forEach((s) => Logger.log('%s\t%s', s, stations[s]));
+
+  Logger.log('===== 画像・動画つき投稿の書き方（画像数 / 最初 / 最後 / 本文） =====');
+  Object.keys(byText).sort((a, b) => byText[b].count - byText[a].count)
+    .forEach((k) => Logger.log('%s枚\t%s\t%s\t%s', byText[k].count, byText[k].first, byText[k].last, k));
+}
