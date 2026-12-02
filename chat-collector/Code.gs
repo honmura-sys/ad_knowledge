@@ -17,6 +17,7 @@
  *   - それ以外                                                   → 06_その他資料/
  *   保存した資料はスプレッドシート「資料一覧（自動更新）」に1行ずつ記録し、
  *   同じ資料（日付や「〇」を除いたファイル名が同じもの）の中で一番新しいものに「最新」と表示する。
+ *   03〜06のフォルダに手で置いた資料も、次の回収のときに「出所：手動アップロード」として一覧に載る。
  *
  * 保存したファイルの「説明」に投稿文を入れるので、ドライブの検索で本文からも探せる。
  */
@@ -55,7 +56,16 @@ const PRICE_FOLDER = '04_空き枠・料金表';
 const PROPOSAL_FOLDER = '05_企画書・媒体資料';
 const OTHER_DOC_FOLDER = '06_その他資料';
 const DOC_LOG_NAME = '資料一覧（自動更新）';
-const DOC_LOG_HEADER = ['投稿日時', '種類', '駅', '資料名（まとめ用）', '状態', 'ファイル名', '投稿文', 'リンク'];
+const DOC_LOG_HEADER = ['投稿日時', '種類', '駅', '資料名（まとめ用）', '状態', 'ファイル名', '投稿文', 'リンク', '出所'];
+const SOURCE_CHAT = '営業部チャット';
+const SOURCE_MANUAL = '手動アップロード';
+// 手動で置かれた資料を探すフォルダと、その種類
+const DOC_FOLDERS = [
+  { folder: JCOMI_FOLDER, kind: 'Jコミ資料' },
+  { folder: PRICE_FOLDER, kind: '空き枠・料金表' },
+  { folder: PROPOSAL_FOLDER, kind: '企画書・媒体資料' },
+  { folder: OTHER_DOC_FOLDER, kind: 'その他資料' },
+];
 
 /** メイン処理：前回の続きから新しい投稿を回収する（トリガーで定期実行） */
 function collect() {
@@ -96,6 +106,8 @@ function collect() {
     pageToken = res.nextPageToken;
   } while (pageToken);
 
+  // ドライブに直接置かれた資料も資料一覧に載せる
+  stats.manual = scanManualUploads_(root);
   Logger.log('完了: %s', JSON.stringify(stats));
 }
 
@@ -197,16 +209,68 @@ function saveDoc_(att, root, time, text, stats) {
   if (result !== 'saved') return;
 
   const file = findLive_(folder.getFilesByName(fileName));
-  const sheet = getDocLog_(root);
+  appendDocRow_(getDocLog_(root), {
+    time: time, kind: doc.kind, station: doc.station, group: groupKey_(name),
+    fileName: fileName, text: text, url: file ? file.getUrl() : '', source: SOURCE_CHAT,
+  });
+}
+
+/** 資料一覧に1行追加する */
+function appendDocRow_(sheet, d) {
   const row = sheet.getLastRow() + 1;
   const safe = (v) => (/^[=+\-@]/.test(v) ? "'" + v : v); // 数式と誤解されないように
   sheet.getRange(row, 1, 1, DOC_LOG_HEADER.length).setValues([[
-    time, doc.kind, doc.station || '', safe(groupKey_(name)), '', safe(fileName), safe(text.slice(0, 300)),
-    file ? file.getUrl() : '',
+    d.time, d.kind, d.station || '', safe(d.group), '', safe(d.fileName), safe((d.text || '').slice(0, 300)),
+    d.url, d.source,
   ]]);
   sheet.getRange(row, 1).setNumberFormat('yyyy-mm-dd hh:mm');
   // 同じ資料名で、これより新しい投稿がなければ「最新」
   sheet.getRange(row, 5).setFormula(`=IF(COUNTIFS(D:D,D${row},A:A,">"&A${row})=0,"最新","旧版")`);
+}
+
+/**
+ * 03〜06の資料フォルダに直接置かれたファイルのうち、資料一覧にまだないものを追加する。
+ * 出所は「手動アップロード」、日時はファイルを置いた日時、投稿文はファイルの「説明」。
+ * 戻り値: 追加した件数
+ */
+function scanManualUploads_(root) {
+  const sheet = getDocLog_(root);
+  const known = {};
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 8, sheet.getLastRow() - 1, 1).getValues().forEach((r) => {
+      const m = String(r[0]).match(/[-\w]{25,}/);
+      if (m) known[m[0]] = true;
+    });
+  }
+  known[sheet.getParent().getId()] = true;
+
+  const found = [];
+  const walk = (folder, kind, station) => {
+    const files = folder.getFiles();
+    while (files.hasNext()) {
+      const f = files.next();
+      if (!f.isTrashed() && !known[f.getId()]) found.push({ f: f, kind: kind, station: station });
+    }
+    const subs = folder.getFolders();
+    while (subs.hasNext()) {
+      const sub = subs.next();
+      if (!sub.isTrashed()) walk(sub, kind, station || (/駅$/.test(sub.getName()) ? sub.getName() : null));
+    }
+  };
+  DOC_FOLDERS.forEach((d) => {
+    const folder = findLive_(root.getFoldersByName(d.folder));
+    if (folder) walk(folder, d.kind, null);
+  });
+
+  found.sort((x, y) => x.f.getDateCreated() - y.f.getDateCreated()).forEach((x) => {
+    const name = x.f.getName().normalize('NFKC');
+    appendDocRow_(sheet, {
+      time: x.f.getDateCreated(), kind: x.kind, station: findStation_(name) || x.station,
+      group: groupKey_(name), fileName: x.f.getName(), text: x.f.getDescription() || '',
+      url: x.f.getUrl(), source: SOURCE_MANUAL,
+    });
+  });
+  return found.length;
 }
 
 /** 資料一覧のスプレッドシートを開く（なければ保存先フォルダに作る） */
@@ -215,26 +279,50 @@ function getDocLog_(root) {
   const id = props.getProperty('DOC_LOG_ID');
   if (id) {
     try {
-      if (!DriveApp.getFileById(id).isTrashed()) return SpreadsheetApp.openById(id).getSheets()[0];
+      if (!DriveApp.getFileById(id).isTrashed()) {
+        const ss = SpreadsheetApp.openById(id);
+        return upgradeDocLog_(ss.getSheetByName('資料一覧') || ss.getSheets()[0]);
+      }
     } catch (e) { /* 削除されていたら作り直す */ }
   }
   const ss = SpreadsheetApp.create(DOC_LOG_NAME);
   DriveApp.getFileById(ss.getId()).moveTo(root);
   const sheet = ss.getSheets()[0];
   sheet.setName('資料一覧');
-  sheet.getRange(1, 1, 1, DOC_LOG_HEADER.length).setValues([DOC_LOG_HEADER]).setFontWeight('bold');
-  sheet.setFrozenRows(1);
+  sheet.setFrozenRows(1); // 見出し・色分けは upgradeDocLog_ で付ける
   sheet.setColumnWidth(4, 260);
   sheet.setColumnWidth(6, 320);
   sheet.setColumnWidth(7, 360);
-  const all = sheet.getRange('A2:H');
-  sheet.setConditionalFormatRules([
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="旧版"')
-      .setFontColor('#999999').setRanges([all]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="最新"')
-      .setBackground('#e6f4ea').setRanges([sheet.getRange('E2:E')]).build(),
-  ]);
   props.setProperty('DOC_LOG_ID', ss.getId());
+  return upgradeDocLog_(sheet);
+}
+
+/** 古い形の資料一覧に「出所」列と「最新版」シートを足す */
+function upgradeDocLog_(sheet) {
+  if (sheet.getRange(1, 9).getValue() !== '出所') {
+    sheet.getRange(1, 1, 1, DOC_LOG_HEADER.length).setValues([DOC_LOG_HEADER]).setFontWeight('bold');
+    if (sheet.getLastRow() > 1) {
+      sheet.getRange(2, 9, sheet.getLastRow() - 1, 1).setValue(SOURCE_CHAT); // これまでの行はすべてチャットから
+    }
+    sheet.setConditionalFormatRules([
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="旧版"')
+        .setFontColor('#999999').setRanges([sheet.getRange('A2:I')]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="最新"')
+        .setBackground('#e6f4ea').setRanges([sheet.getRange('E2:E')]).build(),
+    ]);
+  }
+  const ss = sheet.getParent();
+  if (!ss.getSheetByName('最新版')) {
+    // ポータルに埋め込む用：最新の資料だけを新しい順に表示
+    const latest = ss.insertSheet('最新版');
+    latest.getRange(1, 1, 1, DOC_LOG_HEADER.length).setValues([DOC_LOG_HEADER]).setFontWeight('bold');
+    latest.setFrozenRows(1);
+    latest.getRange('A2').setFormula(`=IFERROR(SORT(FILTER('${sheet.getName()}'!A2:I,'${sheet.getName()}'!E2:E="最新"),1,FALSE),"")`);
+    latest.getRange('A2:A').setNumberFormat('yyyy-mm-dd hh:mm');
+    latest.setColumnWidth(4, 260);
+    latest.setColumnWidth(6, 320);
+    latest.setColumnWidth(7, 360);
+  }
   return sheet;
 }
 
