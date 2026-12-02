@@ -14,9 +14,9 @@ const CONFIG = {
   // チャットスペースの表示名（SPACE_NAME が空のときに名前で探す）
   SPACE_DISPLAY_NAME: '営業部',
   // findSpaces() で調べた 'spaces/XXXXXXXX' を入れると確実です
-  SPACE_NAME: '',
+  SPACE_NAME: 'spaces/AAQAbdJe1Vk',
   // 共有ドライブ「鉄道広告ナレッジ」のフォルダID（URLの folders/ の後ろ）
-  ROOT_FOLDER_ID: 'ここにフォルダIDを入れる',
+  ROOT_FOLDER_ID: '1Rispr0o16P6s325AcvFCX0iw6Ecxtf_d',
   // 「北口」と書いてから何分以内の添付をその場所とみなすか
   LABEL_WINDOW_MINUTES: 30,
   // 1回の実行で処理する時間（Apps Scriptの上限6分より短く）
