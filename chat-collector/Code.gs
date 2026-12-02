@@ -8,7 +8,15 @@
  *        （北口・南口が分からないもの → 01_放映確認/福山駅_DS/_要確認/2026-12/）
  *   2. 作業報告（設置・撤去・意匠変更・展示など）
  *        → 02_作業報告/東福山駅/2026/  （駅名が分からないもの → 02_作業報告/その他/）
- *   3. それ以外（名刺など）→ 保存しない
+ *   3. それ以外の画像（名刺など）→ 保存しない
+ *
+ * 資料（PDF・PowerPoint・Excelなど画像・動画以外の添付）:
+ *   - 投稿文かファイル名に「Jコミ」「メディアガイド」「mg_chugoku」 → 03_Jコミ資料/
+ *   - ファイル名に「空枠」「一覧」「料金改定」「スケジュール」     → 04_空き枠・料金表/
+ *   - それ以外のPowerPoint                                       → 05_企画書・媒体資料/福山駅/
+ *   - それ以外                                                   → 06_その他資料/
+ *   保存した資料はスプレッドシート「資料一覧（自動更新）」に1行ずつ記録し、
+ *   同じ資料（日付や「〇」を除いたファイル名が同じもの）の中で一番新しいものに「最新」と表示する。
  *
  * 保存したファイルの「説明」に投稿文を入れるので、ドライブの検索で本文からも探せる。
  */
@@ -39,6 +47,15 @@ const BROADCAST_FOLDER = '01_放映確認';
 const DS_FOLDER = '福山駅_DS';
 const WORK_FOLDER = '02_作業報告';
 const UNSORTED_FOLDER = '_要確認';
+
+const JCOMI_PATTERN = /Jコミ|ジェイコミ|メディアガイド|mg_chugoku/i;
+const PRICE_PATTERN = /空枠|空き枠|一覧|料金改定|スケジュール/;
+const JCOMI_FOLDER = '03_Jコミ資料';
+const PRICE_FOLDER = '04_空き枠・料金表';
+const PROPOSAL_FOLDER = '05_企画書・媒体資料';
+const OTHER_DOC_FOLDER = '06_その他資料';
+const DOC_LOG_NAME = '資料一覧（自動更新）';
+const DOC_LOG_HEADER = ['投稿日時', '種類', '駅', '資料名（まとめ用）', '状態', 'ファイル名', '投稿文', 'リンク'];
 
 /** メイン処理：前回の続きから新しい投稿を回収する（トリガーで定期実行） */
 function collect() {
@@ -82,11 +99,15 @@ function collect() {
   Logger.log('完了: %s', JSON.stringify(stats));
 }
 
+function findStation_(text) {
+  const st = STATIONS.find((s) => text.includes(s));
+  return st ? st + '駅' : null;
+}
+
 /** 投稿文から種類を判定する。戻り値: { cat: 'ds'|'work'|null, loc, station } */
 function classify_(text) {
   const loc = LOCATIONS.find((l) => text.includes(l)) || null;
-  const st = STATIONS.find((s) => text.includes(s + '駅') || text.includes(s));
-  const station = st ? st + '駅' : null;
+  const station = findStation_(text);
   if (DS_PATTERN.test(text)) return { cat: 'ds', loc: loc, station: station };
   if (WORK_PATTERN.test(text)) return { cat: 'work', loc: loc, station: station };
   if (loc && text.length <= CONFIG.SHORT_POST_LENGTH) return { cat: 'ds', loc: loc, station: station };
@@ -102,18 +123,24 @@ function processMessage_(msg, root, labels, stats) {
   // 本文があれば、この人の「今の話題」として覚える
   if (text) labels[sender] = Object.assign(classify_(text), { text: text.slice(0, 500), time: time.getTime() });
 
-  const media = (msg.attachment || []).filter((a) =>
-    /^(image|video)\//.test(a.contentType || ''));
-  if (media.length === 0) return;
+  const attachments = msg.attachment || [];
+  if (attachments.length === 0) return;
 
   // 本文がなければ、30分以内の同じ人の直前の投稿文を引き継ぐ
   const label = labels[sender];
   const fresh = label && time.getTime() - label.time <= CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000;
+  if (fresh) label.time = time.getTime(); // 連続投稿中は期限を延長
+
+  const isMedia = (a) => /^(image|video)\//.test(a.contentType || '');
+  attachments.filter((a) => !isMedia(a))
+    .forEach((att) => saveDoc_(att, root, time, fresh ? label.text : '', stats));
+
+  const media = attachments.filter(isMedia);
+  if (media.length === 0) return;
   if (!fresh || !label.cat) {
     stats.ignored = (stats.ignored || 0) + media.length; // 放映確認・作業報告ではない画像
     return;
   }
-  label.time = time.getTime(); // 連続投稿中は期限を延長
 
   const yyyy = Utilities.formatDate(time, CONFIG.TZ, 'yyyy');
   const date = Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd');
@@ -134,6 +161,81 @@ function processMessage_(msg, root, labels, stats) {
     const result = saveAttachment_(att, folder, fileName, label.text);
     stats[result]++;
   });
+}
+
+/** 資料の種類と保存先を決める */
+function classifyDoc_(name, text, contentType) {
+  const station = findStation_(name) || findStation_(text);
+  if (JCOMI_PATTERN.test(name + ' ' + text)) return { kind: 'Jコミ資料', path: [JCOMI_FOLDER], station: station };
+  if (PRICE_PATTERN.test(name)) return { kind: '空き枠・料金表', path: [PRICE_FOLDER], station: station };
+  if (/presentation|powerpoint/.test(contentType)) {
+    return { kind: '企画書・媒体資料', path: [PROPOSAL_FOLDER, station || 'その他'], station: station };
+  }
+  return { kind: 'その他資料', path: [OTHER_DOC_FOLDER], station: station };
+}
+
+/** 同じ資料の版を見分けるための名前（拡張子・日付・先頭の「〇」などを取り除く） */
+function groupKey_(name) {
+  return name.normalize('NFKC')
+    .replace(/\.[A-Za-z0-9]{2,5}$/, '')
+    .replace(/(?<!\d)20\d{6}(?!\d)/g, '')    // 20260323
+    .replace(/(?<!\d)\d{6}(?!\d)/g, '')       // 260821
+    .replace(/(?<!\d)20\d{2}(?![年\d])/g, '') // 2026（「2026年度」は残す）
+    .replace(/\(\d+\)$/, '')                  // コピー(1)
+    .replace(/^[〇○◯◎\s_\-]+/, '')
+    .replace(/[\s_\-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function saveDoc_(att, root, time, text, stats) {
+  const name = (att.contentName || 'file').normalize('NFKC');
+  const doc = classifyDoc_(name, text, att.contentType || '');
+  const folder = getFolderPath_(root, doc.path);
+  const fileName = `${Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd')}_${att.contentName || 'file'}`;
+  const result = saveAttachment_(att, folder, fileName, text);
+  stats[result]++;
+  if (result !== 'saved') return;
+
+  const file = findLive_(folder.getFilesByName(fileName));
+  const sheet = getDocLog_(root);
+  const row = sheet.getLastRow() + 1;
+  const safe = (v) => (/^[=+\-@]/.test(v) ? "'" + v : v); // 数式と誤解されないように
+  sheet.getRange(row, 1, 1, DOC_LOG_HEADER.length).setValues([[
+    time, doc.kind, doc.station || '', safe(groupKey_(name)), '', safe(fileName), safe(text.slice(0, 300)),
+    file ? file.getUrl() : '',
+  ]]);
+  sheet.getRange(row, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  // 同じ資料名で、これより新しい投稿がなければ「最新」
+  sheet.getRange(row, 5).setFormula(`=IF(COUNTIFS(D:D,D${row},A:A,">"&A${row})=0,"最新","旧版")`);
+}
+
+/** 資料一覧のスプレッドシートを開く（なければ保存先フォルダに作る） */
+function getDocLog_(root) {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('DOC_LOG_ID');
+  if (id) {
+    try {
+      if (!DriveApp.getFileById(id).isTrashed()) return SpreadsheetApp.openById(id).getSheets()[0];
+    } catch (e) { /* 削除されていたら作り直す */ }
+  }
+  const ss = SpreadsheetApp.create(DOC_LOG_NAME);
+  DriveApp.getFileById(ss.getId()).moveTo(root);
+  const sheet = ss.getSheets()[0];
+  sheet.setName('資料一覧');
+  sheet.getRange(1, 1, 1, DOC_LOG_HEADER.length).setValues([DOC_LOG_HEADER]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  sheet.setColumnWidth(4, 260);
+  sheet.setColumnWidth(6, 320);
+  sheet.setColumnWidth(7, 360);
+  const all = sheet.getRange('A2:H');
+  sheet.setConditionalFormatRules([
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="旧版"')
+      .setFontColor('#999999').setRanges([all]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$E2="最新"')
+      .setBackground('#e6f4ea').setRanges([sheet.getRange('E2:E')]).build(),
+  ]);
+  props.setProperty('DOC_LOG_ID', ss.getId());
+  return sheet;
 }
 
 /** 添付を1件保存する。戻り値: 'saved' | 'skipped' | 'failed' */
