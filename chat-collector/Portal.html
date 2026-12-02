@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<base target="_blank">
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1f2328; --muted: #656d76; --line: #e3e6ea;
+    --accent: #0b6bcb; --accent-soft: #e8f1fb; --ok: #1a7f37; --ok-soft: #e6f4ea; --old: #9aa1a9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, sans-serif; font-size: 15px; line-height: 1.6; }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 16px 0; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 4px; margin-top: 12px; overflow-x: auto; }
+  nav button { border: 0; background: none; padding: 10px 14px; font: inherit; color: var(--muted);
+    border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
+  nav button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 16px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  input[type=search], select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+  input[type=search] { flex: 1 1 240px; min-width: 0; }
+  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  a.chip { text-decoration: none; color: var(--accent); }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  label.check { font-size: 13px; color: var(--muted); display: flex; gap: 4px; align-items: center; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 16px; display: flex; justify-content: space-between; align-items: baseline; }
+  .panel h2 small { font-weight: normal; color: var(--muted); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+  .thumb { display: block; text-decoration: none; color: inherit; }
+  .thumb .img { aspect-ratio: 4 / 3; background: #eceff2; border-radius: 8px; overflow: hidden; position: relative;
+    display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .thumb .play { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; }
+  .thumb .cap { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .item.old { opacity: .55; }
+  .item a.name { color: var(--accent); font-weight: 600; text-decoration: none; word-break: break-all; }
+  .item a.name:hover { text-decoration: underline; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .tag { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 6px; }
+  .tag.latest { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+  .tag.oldv { background: #f0f1f3; color: var(--old); }
+  .text { font-size: 13px; color: var(--muted); margin-top: 2px; white-space: pre-wrap; word-break: break-all; }
+  .work { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: start; }
+  .links { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+  .links a { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; text-decoration: none; color: var(--text); font-weight: 600; }
+  .links a:hover { border-color: var(--accent); color: var(--accent); }
+  .empty, .loading { color: var(--muted); padding: 24px 0; text-align: center; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 12px; }
+  .note a { color: var(--accent); }
+  @media (max-width: 520px) { .work { grid-template-columns: 90px 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>鉄道広告ナレッジ</h1>
+    <div class="sub" id="updated">読み込み中…</div>
+    <nav id="tabs">
+      <button data-tab="ds" class="on">放映確認</button>
+      <button data-tab="docs">資料</button>
+      <button data-tab="work">作業報告</button>
+      <button data-tab="folders">フォルダ</button>
+    </nav>
+  </div>
+</header>
+<main><div class="wrap" id="view"><div class="loading">データを読み込んでいます…</div></div></main>
+
+<script>
+  var D = null;
+  var S = { tab: 'ds', month: '', kind: '', station: '', latest: true, q: '' };
+  var thumbs = {};
+  var requested = {};
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function match(q, fields) {
+    if (!q) return true;
+    var hay = fields.join(' ').toLowerCase();
+    return q.toLowerCase().split(/\s+/).every(function (w) { return hay.indexOf(w) >= 0; });
+  }
+
+  // ---- サムネイル ----
+  function thumbHtml(f) {
+    var src = thumbs[f.id];
+    return '<a class="thumb" href="' + esc(f.url) + '" title="' + esc(f.name) + '"><div class="img" data-id="' + esc(f.id) + '">' +
+      (src ? '<img src="' + src + '" alt="">' : (f.video ? '動画' : '画像')) +
+      (f.video ? '<span class="play">▶ 動画</span>' : '') + '</div>' +
+      '<div class="cap">' + esc(f.date) + '</div></a>';
+  }
+  function loadThumbs() {
+    var ids = [];
+    document.querySelectorAll('.img[data-id]').forEach(function (el) {
+      var id = el.getAttribute('data-id');
+      if (!thumbs[id] && !requested[id]) { requested[id] = true; ids.push(id); }
+    });
+    for (var i = 0; i < ids.length; i += 20) {
+      google.script.run.withSuccessHandler(function (res) {
+        Object.keys(res).forEach(function (id) {
+          thumbs[id] = res[id];
+          document.querySelectorAll('.img[data-id="' + id + '"]').forEach(function (el) {
+            var play = el.querySelector('.play');
+            el.innerHTML = '<img src="' + res[id] + '" alt="">' + (play ? play.outerHTML : '');
+          });
+        });
+      }).getThumbnails(ids.slice(i, i + 20));
+    }
+  }
+
+  // ---- 各タブ ----
+  function renderDs() {
+    if (!D.months.length) return '<div class="empty">放映確認の画像はまだありません。</div>';
+    if (!S.month) S.month = D.months[0].key;
+    var m = D.months.filter(function (x) { return x.key === S.month; })[0] || D.months[0];
+    var html = '<div class="bar"><select id="month">' + D.months.map(function (x) {
+      return '<option value="' + x.key + '"' + (x.key === m.key ? ' selected' : '') + '>' + esc(x.label) + '</option>';
+    }).join('') + '</select><a class="chip" href="' + esc(m.url) + '">この月のフォルダを開く</a></div>';
+    var locs = ['北口', '南口'].concat(Object.keys(m.locs).filter(function (k) { return k !== '北口' && k !== '南口'; }));
+    html += '<div class="cols">' + locs.map(function (loc) {
+      var fs = m.locs[loc] || [];
+      return '<section class="panel"><h2>' + esc(loc) + '<small>' + fs.length + '件</small></h2>' +
+        (fs.length ? '<div class="grid">' + fs.map(thumbHtml).join('') + '</div>' : '<div class="empty">この月の画像はありません</div>') +
+        '</section>';
+    }).join('') + '</div>';
+    if (D.unsorted) html += '<p class="note">北口・南口が分からなかった画像は <a href="' + esc(D.unsorted) + '">_要確認フォルダ</a> にあります。</p>';
+    return html;
+  }
+
+  function renderDocs() {
+    var kinds = [], stations = [];
+    D.docs.forEach(function (d) {
+      if (d.kind && kinds.indexOf(d.kind) < 0) kinds.push(d.kind);
+      if (d.station && stations.indexOf(d.station) < 0) stations.push(d.station);
+    });
+    var list = D.docs.filter(function (d) {
+      return (!S.latest || d.status !== '旧版') && (!S.kind || d.kind === S.kind) &&
+        (!S.station || d.station === S.station) && match(S.q, [d.name, d.text, d.kind, d.station, d.source, d.group]);
+    });
+    var html = '<div class="bar"><input type="search" id="q" placeholder="ファイル名・投稿文・駅名で検索（例：北口 料金）" value="' + esc(S.q) + '">' +
+      '<select id="station"><option value="">すべての駅</option>' + stations.sort().map(function (s) {
+        return '<option' + (s === S.station ? ' selected' : '') + '>' + esc(s) + '</option>';
+      }).join('') + '</select>' +
+      '<label class="check"><input type="checkbox" id="latest"' + (S.latest ? ' checked' : '') + '>最新版だけ</label></div>' +
+      '<div class="bar">' + [''].concat(kinds).map(function (k) {
+        return '<button class="chip' + (k === S.kind ? ' on' : '') + '" data-kind="' + esc(k) + '">' + esc(k || 'すべて') + '</button>';
+      }).join('') + '</div>';
+    if (!list.length) return html + '<div class="empty">該当する資料はありません。</div>';
+    return html + '<div class="list">' + list.map(function (d) {
+      var old = d.status === '旧版';
+      return '<div class="item' + (old ? ' old' : '') + '"><div class="meta">' +
+        '<span class="tag ' + (old ? 'oldv' : 'latest') + '">' + (old ? '旧版' : '最新') + '</span>' +
+        '<span>' + esc(d.date) + '</span><span class="tag">' + esc(d.kind) + '</span>' +
+        (d.station ? '<span class="tag">' + esc(d.station) + '</span>' : '') +
+        (d.source ? '<span>出所：' + esc(d.source) + '</span>' : '') + '</div>' +
+        '<a class="name" href="' + esc(d.url) + '">' + esc(d.name) + '</a>' +
+        (d.text ? '<div class="text">' + esc(d.text) + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+
+  function renderWork() {
+    var list = D.work.filter(function (w) { return match(S.q, [w.name, w.desc, w.station]); });
+    var html = '<div class="bar"><input type="search" id="q" placeholder="駅名・内容で検索（例：東福山 看板）" value="' + esc(S.q) + '"></div>';
+    if (!list.length) return html + '<div class="empty">該当する作業報告はありません。</div>';
+    return html + '<div class="list">' + list.map(function (w) {
+      return '<div class="item work">' + thumbHtml(w) + '<div><div class="meta"><span>' + esc(w.date) + '</span>' +
+        '<span class="tag">' + esc(w.station) + '</span></div>' +
+        '<div class="text">' + esc(w.desc || w.name) + '</div></div></div>';
+    }).join('') + '</div>';
+  }
+
+  function renderFolders() {
+    return '<div class="links">' + D.folders.map(function (f) {
+      return '<a href="' + esc(f.url) + '">' + esc(f.label) + '</a>';
+    }).join('') + '</div>' +
+      '<p class="note">資料は 03〜06 のフォルダに直接置いても、1時間以内に「資料」タブに載ります。</p>';
+  }
+
+  function render() {
+    var view = document.getElementById('view');
+    view.innerHTML = { ds: renderDs, docs: renderDocs, work: renderWork, folders: renderFolders }[S.tab]();
+    var q = document.getElementById('q');
+    if (q) {
+      q.addEventListener('input', function () {
+        S.q = q.value; var pos = q.selectionStart; render();
+        var nq = document.getElementById('q'); nq.focus(); nq.setSelectionRange(pos, pos);
+      });
+    }
+    var month = document.getElementById('month');
+    if (month) month.addEventListener('change', function () { S.month = month.value; render(); });
+    var station = document.getElementById('station');
+    if (station) station.addEventListener('change', function () { S.station = station.value; render(); });
+    var latest = document.getElementById('latest');
+    if (latest) latest.addEventListener('change', function () { S.latest = latest.checked; render(); });
+    view.querySelectorAll('[data-kind]').forEach(function (b) {
+      b.addEventListener('click', function () { S.kind = b.getAttribute('data-kind'); render(); });
+    });
+    loadThumbs();
+  }
+
+  document.querySelectorAll('#tabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      S.tab = b.getAttribute('data-tab'); S.q = '';
+      if (D) render();
+    });
+  });
+
+  google.script.run
+    .withSuccessHandler(function (data) {
+      D = data;
+      document.getElementById('updated').textContent =
+        'JR福山駅デジタルサイネージの放映確認・資料・作業報告（' + data.updated + ' 時点）';
+      render();
+    })
+    .withFailureHandler(function (e) {
+      document.getElementById('view').innerHTML = '<div class="empty">読み込みに失敗しました：' + esc(e.message || e) + '</div>';
+    })
+    .getPortalData();
+</script>
+</body>
+</html>
