@@ -272,3 +272,53 @@ function surveyPosts() {
   Object.keys(byText).sort((a, b) => byText[b].count - byText[a].count)
     .forEach((k) => Logger.log('%s枚\t%s\t%s\t%s', byText[k].count, byText[k].first, byText[k].last, k));
 }
+
+/**
+ * 画像・動画以外の添付（PDF・スライドなど）と、本文に貼られたドライブのリンクを一覧にする。
+ * Jコミ資料・企画書の振り分けルールを作るための材料にする（ファイルは保存しない）。
+ */
+function surveyDocs() {
+  const space = getSpaceName_();
+  const kinds = {}; // ファイルの種類 -> 件数
+  let pageToken;
+  Logger.log('===== 日付 / 添付orリンク / 種類 / ファイル名 / 本文 =====');
+  do {
+    const opts = { pageSize: 100, orderBy: 'createTime ASC' };
+    if (pageToken) opts.pageToken = pageToken;
+    const res = Chat.Spaces.Messages.list(space, opts);
+    for (const msg of res.messages || []) {
+      const text = (msg.text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+      const day = Utilities.formatDate(new Date(msg.createTime), CONFIG.TZ, 'yyyy-MM-dd');
+      const snippet = text.replace(/https?:\/\/\S+/g, '[URL]').slice(0, 40);
+
+      (msg.attachment || [])
+        .filter((a) => !/^(image|video)\//.test(a.contentType || ''))
+        .forEach((a) => {
+          const kind = a.contentType || '不明';
+          kinds[kind] = (kinds[kind] || 0) + 1;
+          Logger.log('%s\t添付(%s)\t%s\t%s\t%s', day, a.source === 'DRIVE_FILE' ? 'ドライブ' : 'アップロード',
+            kind, a.contentName || '', snippet);
+        });
+
+      (text.match(/https:\/\/(docs|drive)\.google\.com\/\S+/g) || []).forEach((url) => {
+        const m = url.match(/\/d\/([\w-]{20,})|[?&]id=([\w-]{20,})|\/folders\/([\w-]{20,})/);
+        let name = '（名前を取得できず）';
+        let kind = 'リンク';
+        if (m) {
+          const id = m[1] || m[2] || m[3];
+          try {
+            const f = m[3] ? DriveApp.getFolderById(id) : DriveApp.getFileById(id);
+            name = f.getName();
+            kind = m[3] ? 'フォルダ' : f.getMimeType();
+          } catch (e) { /* 権限がないファイル */ }
+        }
+        kinds[kind] = (kinds[kind] || 0) + 1;
+        Logger.log('%s\tリンク\t%s\t%s\t%s', day, kind, name, snippet);
+      });
+    }
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+
+  Logger.log('===== 種類ごとの件数 =====');
+  Object.keys(kinds).forEach((k) => Logger.log('%s\t%s', k, kinds[k]));
+}
