@@ -5,7 +5,7 @@
  */
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Portal')
+  return HtmlService.createHtmlOutputFromFile('PortalPage')
     .setTitle('鉄道広告ナレッジ')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
