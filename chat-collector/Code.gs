@@ -1,13 +1,16 @@
 /**
- * Googleチャット「営業部」の放映確認画像・動画を共有ドライブへ自動保存するスクリプト
+ * Googleチャット「営業部」の画像・動画を共有ドライブへ自動で振り分けて保存するスクリプト
  *
- * 振り分けルール:
- *   - 本文に「DS」か「デジタルサイネージ」と「北口」「南口」がある投稿 → その投稿の添付と、
- *     同じ人が LABEL_WINDOW_MINUTES 分以内に続けて投稿した添付をその場所として保存
- *   - DSの投稿だが場所が分からない画像・動画 → 01_放映確認/_要確認/ に保存（手で振り分け）
- *   - DSと関係ない画像・動画 → 保存しない
+ * 振り分けルール（投稿文で判定。本文のない画像は、同じ人が30分以内に書いた直前の投稿文で判定）:
+ *   1. 放映確認（福山駅DS）
+ *        「DS」「デジタルサイネージ」を含む投稿、または「北口」「南口」を含む短い投稿
+ *        → 01_放映確認/福山駅_DS/2026/12月/北口/
+ *        （北口・南口が分からないもの → 01_放映確認/福山駅_DS/_要確認/2026-12/）
+ *   2. 作業報告（設置・撤去・意匠変更・展示など）
+ *        → 02_作業報告/東福山駅/2026/  （駅名が分からないもの → 02_作業報告/その他/）
+ *   3. それ以外（名刺など）→ 保存しない
  *
- * 保存先: <ROOT_FOLDER>/01_放映確認/2026/12月/北口/2026-12-02_北口_xxxx_1_元のファイル名.jpg
+ * 保存したファイルの「説明」に投稿文を入れるので、ドライブの検索で本文からも探せる。
  */
 
 const CONFIG = {
@@ -17,15 +20,24 @@ const CONFIG = {
   SPACE_NAME: 'spaces/AAQAbdJe1Vk',
   // 共有ドライブ「鉄道広告ナレッジ」のフォルダID（URLの folders/ の後ろ）
   ROOT_FOLDER_ID: '1Rispr0o16P6s325AcvFCX0iw6Ecxtf_d',
-  // 「北口」と書いてから何分以内の添付をその場所とみなすか
+  // 投稿文を書いてから何分以内の画像・動画をその投稿の続きとみなすか
   LABEL_WINDOW_MINUTES: 30,
+  // 「北口」「南口」だけの投稿を放映確認とみなす本文の長さ（これより長い報告文は対象外）
+  SHORT_POST_LENGTH: 30,
   // 1回の実行で処理する時間（Apps Scriptの上限6分より短く）
   MAX_RUNTIME_MS: 5 * 60 * 1000,
   TZ: 'Asia/Tokyo',
 };
 
 const LOCATIONS = ['北口', '南口'];
+// 駅名の候補（長い名前を先に。「東福山」が「福山」と判定されないように）
+const STATIONS = ['東福山', '東尾道', '新尾道', '福山', '尾道', '松永', '岡山', '倉敷',
+  '笠岡', '広島', '寺家', '里庄', '鴨方', '新倉敷', '大門', '備後赤坂'];
+const DS_PATTERN = /DS|サイネージ/;
+const WORK_PATTERN = /設置|撤去|意匠変更|展示|貼り?替|張り?替|掲出|作業/;
 const BROADCAST_FOLDER = '01_放映確認';
+const DS_FOLDER = '福山駅_DS';
+const WORK_FOLDER = '02_作業報告';
 const UNSORTED_FOLDER = '_要確認';
 
 /** メイン処理：前回の続きから新しい投稿を回収する（トリガーで定期実行） */
@@ -70,59 +82,67 @@ function collect() {
   Logger.log('完了: %s', JSON.stringify(stats));
 }
 
+/** 投稿文から種類を判定する。戻り値: { cat: 'ds'|'work'|null, loc, station } */
+function classify_(text) {
+  const loc = LOCATIONS.find((l) => text.includes(l)) || null;
+  const st = STATIONS.find((s) => text.includes(s + '駅') || text.includes(s));
+  const station = st ? st + '駅' : null;
+  if (DS_PATTERN.test(text)) return { cat: 'ds', loc: loc, station: station };
+  if (WORK_PATTERN.test(text)) return { cat: 'work', loc: loc, station: station };
+  if (loc && text.length <= CONFIG.SHORT_POST_LENGTH) return { cat: 'ds', loc: loc, station: station };
+  return { cat: null, loc: loc, station: station };
+}
+
 function processMessage_(msg, root, labels, stats) {
   // 全角の「ＤＳ」なども半角にそろえて判定する
-  const text = (msg.text || '').normalize('NFKC');
+  const text = (msg.text || '').normalize('NFKC').trim();
   const sender = (msg.sender && msg.sender.name) || 'unknown';
   const time = new Date(msg.createTime);
 
-  // 放映確認の投稿は「DS」か「デジタルサイネージ」を含む
-  const isDS = /DS|サイネージ/.test(text);
-  const textLoc = LOCATIONS.find((l) => text.includes(l)) || null;
-  if (isDS) {
-    labels[sender] = { loc: textLoc, time: time.getTime() };
-  } else if (textLoc) {
-    delete labels[sender]; // DS以外の北口・南口の話（ポスターなど）に切り替わった
-  }
+  // 本文があれば、この人の「今の話題」として覚える
+  if (text) labels[sender] = Object.assign(classify_(text), { text: text.slice(0, 500), time: time.getTime() });
 
   const media = (msg.attachment || []).filter((a) =>
     /^(image|video)\//.test(a.contentType || ''));
   if (media.length === 0) return;
 
-  // 同じ投稿にDSの記載がなければ、30分以内の直前のDS投稿を引き継ぐ
-  let loc = textLoc;
-  if (!isDS) {
-    const last = labels[sender];
-    if (!last || time.getTime() - last.time > CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000) {
-      stats.ignored = (stats.ignored || 0) + media.length; // 放映確認ではない画像
-      return;
-    }
-    loc = last.loc;
-    last.time = time.getTime(); // 連続投稿中は期限を延長
+  // 本文がなければ、30分以内の同じ人の直前の投稿文を引き継ぐ
+  const label = labels[sender];
+  const fresh = label && time.getTime() - label.time <= CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000;
+  if (!fresh || !label.cat) {
+    stats.ignored = (stats.ignored || 0) + media.length; // 放映確認・作業報告ではない画像
+    return;
   }
+  label.time = time.getTime(); // 連続投稿中は期限を延長
 
   const yyyy = Utilities.formatDate(time, CONFIG.TZ, 'yyyy');
-  const mm = Utilities.formatDate(time, CONFIG.TZ, 'M') + '月';
   const date = Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd');
-  const folder = loc
-    ? getFolderPath_(root, [BROADCAST_FOLDER, yyyy, mm, loc])
-    : getFolderPath_(root, [BROADCAST_FOLDER, UNSORTED_FOLDER, `${yyyy}-${Utilities.formatDate(time, CONFIG.TZ, 'MM')}`]);
+  let folder, tag;
+  if (label.cat === 'ds') {
+    tag = label.loc || '場所不明';
+    folder = label.loc
+      ? getFolderPath_(root, [BROADCAST_FOLDER, DS_FOLDER, yyyy, Utilities.formatDate(time, CONFIG.TZ, 'M') + '月', label.loc])
+      : getFolderPath_(root, [BROADCAST_FOLDER, DS_FOLDER, UNSORTED_FOLDER, Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM')]);
+  } else {
+    tag = label.station || 'その他';
+    folder = getFolderPath_(root, [WORK_FOLDER, label.station || 'その他', yyyy]);
+  }
 
   const msgId = msg.name.split('/').pop();
   media.forEach((att, i) => {
-    const fileName = `${date}_${loc || '場所不明'}_${msgId}_${i + 1}_${att.contentName || 'file'}`;
-    const result = saveAttachment_(att, folder, fileName);
+    const fileName = `${date}_${tag}_${msgId}_${i + 1}_${att.contentName || 'file'}`;
+    const result = saveAttachment_(att, folder, fileName, label.text);
     stats[result]++;
   });
 }
 
 /** 添付を1件保存する。戻り値: 'saved' | 'skipped' | 'failed' */
-function saveAttachment_(att, folder, fileName) {
+function saveAttachment_(att, folder, fileName, description) {
   if (findLive_(folder.getFilesByName(fileName))) return 'skipped'; // 保存済み
 
   try {
     if (att.source === 'DRIVE_FILE' && att.driveDataRef) {
-      DriveApp.getFileById(att.driveDataRef.driveFileId).makeCopy(fileName, folder);
+      DriveApp.getFileById(att.driveDataRef.driveFileId).makeCopy(fileName, folder).setDescription(description || '');
       return 'saved';
     }
     const resourceName = encodeURIComponent(att.attachmentDataRef.resourceName).replace(/%2F/g, '/');
@@ -132,7 +152,7 @@ function saveAttachment_(att, folder, fileName) {
     if (res.getResponseCode() !== 200) {
       throw new Error(`HTTP ${res.getResponseCode()}: ${res.getContentText().slice(0, 200)}`);
     }
-    folder.createFile(res.getBlob().setName(fileName));
+    folder.createFile(res.getBlob().setName(fileName)).setDescription(description || '');
     return 'saved';
   } catch (e) {
     // 50MBを超える動画などは失敗する → ログを見て手動で保存
