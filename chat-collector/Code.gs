@@ -2,9 +2,10 @@
  * Googleチャット「営業部」の放映確認画像・動画を共有ドライブへ自動保存するスクリプト
  *
  * 振り分けルール:
- *   - 本文に「北口」「南口」がある投稿 → その投稿の添付と、同じ人が
- *     LABEL_WINDOW_MINUTES 分以内に続けて投稿した添付をその場所として保存
- *   - 場所が分からない画像・動画 → 01_放映確認/_要確認/ に保存（手で振り分け）
+ *   - 本文に「DS」か「デジタルサイネージ」と「北口」「南口」がある投稿 → その投稿の添付と、
+ *     同じ人が LABEL_WINDOW_MINUTES 分以内に続けて投稿した添付をその場所として保存
+ *   - DSの投稿だが場所が分からない画像・動画 → 01_放映確認/_要確認/ に保存（手で振り分け）
+ *   - DSと関係ない画像・動画 → 保存しない
  *
  * 保存先: <ROOT_FOLDER>/01_放映確認/2026/12月/北口/2026-12-02_北口_xxxx_1_元のファイル名.jpg
  */
@@ -70,26 +71,35 @@ function collect() {
 }
 
 function processMessage_(msg, root, labels, stats) {
-  const text = msg.text || '';
+  // 全角の「ＤＳ」なども半角にそろえて判定する
+  const text = (msg.text || '').normalize('NFKC');
   const sender = (msg.sender && msg.sender.name) || 'unknown';
   const time = new Date(msg.createTime);
 
-  // 本文に「北口」「南口」があれば、この人の現在の場所として覚える
-  let loc = LOCATIONS.find((l) => text.includes(l));
-  if (loc) labels[sender] = { loc: loc, time: time.getTime() };
+  // 放映確認の投稿は「DS」か「デジタルサイネージ」を含む
+  const isDS = /DS|サイネージ/.test(text);
+  const textLoc = LOCATIONS.find((l) => text.includes(l)) || null;
+  if (isDS) {
+    labels[sender] = { loc: textLoc, time: time.getTime() };
+  } else if (textLoc) {
+    delete labels[sender]; // DS以外の北口・南口の話（ポスターなど）に切り替わった
+  }
 
   const media = (msg.attachment || []).filter((a) =>
     /^(image|video)\//.test(a.contentType || ''));
   if (media.length === 0) return;
 
-  // 同じ投稿に場所がなければ、直前の「北口」「南口」を引き継ぐ
-  if (!loc) {
+  // 同じ投稿にDSの記載がなければ、30分以内の直前のDS投稿を引き継ぐ
+  let loc = textLoc;
+  if (!isDS) {
     const last = labels[sender];
-    if (last && time.getTime() - last.time <= CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000) {
-      loc = last.loc;
+    if (!last || time.getTime() - last.time > CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000) {
+      stats.ignored = (stats.ignored || 0) + media.length; // 放映確認ではない画像
+      return;
     }
+    loc = last.loc;
+    last.time = time.getTime(); // 連続投稿中は期限を延長
   }
-  if (loc) labels[sender].time = time.getTime(); // 連続投稿中は期限を延長
 
   const yyyy = Utilities.formatDate(time, CONFIG.TZ, 'yyyy');
   const mm = Utilities.formatDate(time, CONFIG.TZ, 'M') + '月';
