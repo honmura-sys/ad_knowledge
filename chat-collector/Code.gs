@@ -43,10 +43,12 @@ function collect() {
     props.setProperty('LABELS', JSON.stringify(labels));
   };
 
+  // ページ送り中は条件を変えてはいけない（変えると Invalid page token になる）
+  const filter = lastTime ? `createTime > "${lastTime}"` : '';
   let pageToken;
   do {
     const opts = { pageSize: 100, orderBy: 'createTime ASC' };
-    if (lastTime) opts.filter = `createTime > "${lastTime}"`;
+    if (filter) opts.filter = filter;
     if (pageToken) opts.pageToken = pageToken;
 
     const res = Chat.Spaces.Messages.list(space, opts);
