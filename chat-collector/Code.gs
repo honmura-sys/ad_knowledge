@@ -1,0 +1,180 @@
+/**
+ * Googleチャット「営業部」の放映確認画像・動画を共有ドライブへ自動保存するスクリプト
+ *
+ * 振り分けルール:
+ *   - 本文に「北口」「南口」がある投稿 → その投稿の添付と、同じ人が
+ *     LABEL_WINDOW_MINUTES 分以内に続けて投稿した添付をその場所として保存
+ *   - 場所が分からない画像・動画 → 01_放映確認/_要確認/ に保存（手で振り分け）
+ *
+ * 保存先: <ROOT_FOLDER>/01_放映確認/2026/12月/北口/2026-12-02_北口_xxxx_1_元のファイル名.jpg
+ */
+
+const CONFIG = {
+  // チャットスペースの表示名（SPACE_NAME が空のときに名前で探す）
+  SPACE_DISPLAY_NAME: '営業部',
+  // findSpaces() で調べた 'spaces/XXXXXXXX' を入れると確実です
+  SPACE_NAME: '',
+  // 共有ドライブ「鉄道広告ナレッジ」のフォルダID（URLの folders/ の後ろ）
+  ROOT_FOLDER_ID: 'ここにフォルダIDを入れる',
+  // 「北口」と書いてから何分以内の添付をその場所とみなすか
+  LABEL_WINDOW_MINUTES: 30,
+  // 1回の実行で処理する時間（Apps Scriptの上限6分より短く）
+  MAX_RUNTIME_MS: 5 * 60 * 1000,
+  TZ: 'Asia/Tokyo',
+};
+
+const LOCATIONS = ['北口', '南口'];
+const BROADCAST_FOLDER = '01_放映確認';
+const UNSORTED_FOLDER = '_要確認';
+
+/** メイン処理：前回の続きから新しい投稿を回収する（トリガーで定期実行） */
+function collect() {
+  const startedAt = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const space = getSpaceName_();
+  const root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+
+  let lastTime = props.getProperty('LAST_CREATE_TIME');
+  const labels = JSON.parse(props.getProperty('LABELS') || '{}');
+  const stats = { messages: 0, saved: 0, skipped: 0, failed: 0 };
+
+  const saveState = () => {
+    if (lastTime) props.setProperty('LAST_CREATE_TIME', lastTime);
+    props.setProperty('LABELS', JSON.stringify(labels));
+  };
+
+  let pageToken;
+  do {
+    const opts = { pageSize: 100, orderBy: 'createTime ASC' };
+    if (lastTime) opts.filter = `createTime > "${lastTime}"`;
+    if (pageToken) opts.pageToken = pageToken;
+
+    const res = Chat.Spaces.Messages.list(space, opts);
+    for (const msg of res.messages || []) {
+      if (Date.now() - startedAt > CONFIG.MAX_RUNTIME_MS) {
+        saveState();
+        Logger.log('時間切れのため中断（次回の実行で続きから再開）: %s', JSON.stringify(stats));
+        return;
+      }
+      processMessage_(msg, root, labels, stats);
+      lastTime = msg.createTime;
+      stats.messages++;
+    }
+    saveState();
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+
+  Logger.log('完了: %s', JSON.stringify(stats));
+}
+
+function processMessage_(msg, root, labels, stats) {
+  const text = msg.text || '';
+  const sender = (msg.sender && msg.sender.name) || 'unknown';
+  const time = new Date(msg.createTime);
+
+  // 本文に「北口」「南口」があれば、この人の現在の場所として覚える
+  let loc = LOCATIONS.find((l) => text.includes(l));
+  if (loc) labels[sender] = { loc: loc, time: time.getTime() };
+
+  const media = (msg.attachment || []).filter((a) =>
+    /^(image|video)\//.test(a.contentType || ''));
+  if (media.length === 0) return;
+
+  // 同じ投稿に場所がなければ、直前の「北口」「南口」を引き継ぐ
+  if (!loc) {
+    const last = labels[sender];
+    if (last && time.getTime() - last.time <= CONFIG.LABEL_WINDOW_MINUTES * 60 * 1000) {
+      loc = last.loc;
+    }
+  }
+  if (loc) labels[sender].time = time.getTime(); // 連続投稿中は期限を延長
+
+  const yyyy = Utilities.formatDate(time, CONFIG.TZ, 'yyyy');
+  const mm = Utilities.formatDate(time, CONFIG.TZ, 'M') + '月';
+  const date = Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd');
+  const folder = loc
+    ? getFolderPath_(root, [BROADCAST_FOLDER, yyyy, mm, loc])
+    : getFolderPath_(root, [BROADCAST_FOLDER, UNSORTED_FOLDER, `${yyyy}-${Utilities.formatDate(time, CONFIG.TZ, 'MM')}`]);
+
+  const msgId = msg.name.split('/').pop();
+  media.forEach((att, i) => {
+    const fileName = `${date}_${loc || '場所不明'}_${msgId}_${i + 1}_${att.contentName || 'file'}`;
+    const result = saveAttachment_(att, folder, fileName);
+    stats[result]++;
+  });
+}
+
+/** 添付を1件保存する。戻り値: 'saved' | 'skipped' | 'failed' */
+function saveAttachment_(att, folder, fileName) {
+  if (folder.getFilesByName(fileName).hasNext()) return 'skipped'; // 保存済み
+
+  try {
+    if (att.source === 'DRIVE_FILE' && att.driveDataRef) {
+      DriveApp.getFileById(att.driveDataRef.driveFileId).makeCopy(fileName, folder);
+      return 'saved';
+    }
+    const resourceName = encodeURIComponent(att.attachmentDataRef.resourceName).replace(/%2F/g, '/');
+    const res = UrlFetchApp.fetch(
+      `https://chat.googleapis.com/v1/media/${resourceName}?alt=media`,
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) {
+      throw new Error(`HTTP ${res.getResponseCode()}: ${res.getContentText().slice(0, 200)}`);
+    }
+    folder.createFile(res.getBlob().setName(fileName));
+    return 'saved';
+  } catch (e) {
+    // 50MBを超える動画などは失敗する → ログを見て手動で保存
+    Logger.log('保存失敗 %s: %s', fileName, e.message);
+    return 'failed';
+  }
+}
+
+function getFolderPath_(root, parts) {
+  let folder = root;
+  for (const name of parts) {
+    const it = folder.getFoldersByName(name);
+    folder = it.hasNext() ? it.next() : folder.createFolder(name);
+  }
+  return folder;
+}
+
+function getSpaceName_() {
+  if (CONFIG.SPACE_NAME) return CONFIG.SPACE_NAME;
+  let pageToken;
+  do {
+    const res = Chat.Spaces.list(pageToken ? { pageSize: 100, pageToken } : { pageSize: 100 });
+    const hit = (res.spaces || []).find((s) => s.displayName === CONFIG.SPACE_DISPLAY_NAME);
+    if (hit) return hit.name;
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+  throw new Error(`スペース「${CONFIG.SPACE_DISPLAY_NAME}」が見つかりません。findSpaces() で確認してください`);
+}
+
+// ---- 初期設定用（エディタから手動で実行） ----
+
+/** 参加しているスペースの一覧をログに出す（SPACE_NAME を調べる用） */
+function findSpaces() {
+  let pageToken;
+  do {
+    const res = Chat.Spaces.list(pageToken ? { pageSize: 100, pageToken } : { pageSize: 100 });
+    (res.spaces || []).forEach((s) => Logger.log('%s\t%s', s.displayName || '(DM)', s.name));
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+}
+
+/** 1時間ごとに collect を実行するトリガーを作る */
+function setupTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter((t) => t.getHandlerFunction() === 'collect')
+    .forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('collect').timeBased().everyHours(1).create();
+  Logger.log('トリガーを設定しました（1時間ごと）');
+}
+
+/** 最初から回収し直したいときに実行（保存済みファイルは重複保存されません） */
+function resetCheckpoint() {
+  const props = PropertiesService.getScriptProperties();
+  props.deleteProperty('LAST_CREATE_TIME');
+  props.deleteProperty('LABELS');
+  Logger.log('チェックポイントをリセットしました');
+}
