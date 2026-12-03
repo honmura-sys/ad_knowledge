@@ -93,7 +93,7 @@
   var S = { tab: 'ds', month: '', kind: '', station: '', latest: true, q: '' };
   var thumbs = {};
   var N = null;          // 日報データ（顧客カルテを開いたときに読み込む）
-  var K = { client: '', person: '', q: '' };
+  var K = { client: '', person: '', q: '', all: false };
   var requested = {};
 
   function esc(s) {
@@ -208,7 +208,9 @@
     N.entries.forEach(function (e) {
       if (people.indexOf(e[1]) < 0) people.push(e[1]);
       if (K.person && e[1] !== K.person) return;
-      var c = clients[e[3]] || (clients[e[3]] = { key: e[3], count: 0, last: '', people: [], names: [] });
+      var type = (N.types && N.types[e[3]]) || '要確認';
+      if (!K.all && (type === '社内・その他' || type === '取引先')) return;
+      var c = clients[e[3]] || (clients[e[3]] = { key: e[3], type: type, count: 0, last: '', people: [], names: [] });
       c.count++;
       if (e[0] > c.last) c.last = e[0];
       if (c.people.indexOf(e[1]) < 0) c.people.push(e[1]);
@@ -222,12 +224,13 @@
     var html = '<div class="bar"><input type="search" id="kq" placeholder="顧客名で探す（例：福山大学、尾道）" value="' + esc(K.q) + '">' +
       '<select id="kperson"><option value="">全員</option>' + people.map(function (p) {
         return '<option' + (p === K.person ? ' selected' : '') + '>' + esc(p) + '</option>';
-      }).join('') + '</select><a class="chip" href="' + esc(N.url) + '">日報データ・名寄せ</a></div>';
+      }).join('') + '</select><label class="check"><input type="checkbox" id="kall"' + (K.all ? ' checked' : '') + '>顧客以外も表示</label>' +
+      '<a class="chip" href="' + esc(N.url) + '">日報データ・名寄せ</a></div>';
     if (!list.length) return html + '<div class="empty">該当する顧客はありません。</div>';
 
     html += '<div class="karte"><div class="clients">' + list.slice(0, 300).map(function (c) {
       return '<button data-client="' + esc(c.key) + '"' + (c.key === K.client ? ' class="on"' : '') + '>' +
-        '<div class="cname">' + esc(c.key) + '</div><div class="cmeta">' + c.count + '件・最終 ' + esc(c.last) + '・' + esc(c.people.join('、')) + '</div></button>';
+        '<div class="cname">' + esc(c.key) + (c.type !== '顧客' ? ' <span class="tag oldv">' + esc(c.type) + '</span>' : '') + '</div><div class="cmeta">' + c.count + '件・最終 ' + esc(c.last) + '・' + esc(c.people.join('、')) + '</div></button>';
     }).join('') + '</div>';
 
     var c = clients[K.client];
@@ -264,6 +267,8 @@
     }
     var kp = document.getElementById('kperson');
     if (kp) kp.addEventListener('change', function () { K.person = kp.value; render(); });
+    var ka = document.getElementById('kall');
+    if (ka) ka.addEventListener('change', function () { K.all = ka.checked; K.client = ''; render(); });
     view.querySelectorAll('[data-client]').forEach(function (b) {
       b.addEventListener('click', function () {
         var box = document.querySelector('.clients'), top = box ? box.scrollTop : 0;
