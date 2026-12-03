@@ -213,10 +213,78 @@ const NOT_CLIENT_PATTERN = new RegExp([
   '^DS$', '^JR$', '駅$', '^担当$', '^内容$', '^結果$', '^その他$', '^なし$', '^他$',
 ].join('|'));
 
-/** 顧客キーの種別を自動で判定する：'顧客' | '社内・その他' | '要確認' */
-function classifyClient_(key) {
+// 案件管理スプレッドシートの「顧客」「仕入先」タブ（URLの gid= の数字でタブを指定）
+const MASTER_SS_ID = '1Sb7R0Ms2FCnUA9nVQj13mUzW4DwPlIdTnEmiok7120E';
+const MASTER_TABS = [{ gid: 0, type: '顧客' }, { gid: 672735237, type: '取引先' }];
+const MASTER_HEADER_PATTERN = /(顧客|仕入|取引先|得意先|会社|企業|社名|法人|名称|屋号|団体)/;
+
+/** タブの中から会社名の列を探して、名前の一覧を返す */
+function readMasterNames_(sheet) {
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) return { names: [], column: '' };
+  // 見出し行：先頭10行のうち、会社名らしい見出しがある最初の行
+  let headRow = -1, col = -1;
+  for (let r = 0; r < Math.min(10, values.length) && col < 0; r++) {
+    const cells = values[r].map((v) => String(v).trim());
+    let c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && /名/.test(v) && v.length <= 12);
+    if (c < 0) c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && v.length <= 12);
+    if (c >= 0) { headRow = r; col = c; }
+  }
+  // 見つからなければ、文字の入ったセルが一番多い列
+  if (col < 0) {
+    const score = values[0].map((_, c) => values.filter((row) => /\D{2,}/.test(String(row[c]))).length);
+    col = score.indexOf(Math.max.apply(null, score));
+  }
+  const names = [];
+  values.slice(headRow + 1).forEach((row) => {
+    const v = String(row[col] || '').trim();
+    if (v.length >= 2 && !/^\d+$/.test(v)) names.push(v);
+  });
+  return { names: names, column: headRow >= 0 ? values[headRow][col] : `${col + 1}列目` };
+}
+
+/** 顧客・取引先の名簿（6時間キャッシュ）：[{ type, full, key }] */
+function getMasterList_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('MASTER_LIST');
+  if (hit) return JSON.parse(hit);
+  const list = [];
+  try {
+    const ss = SpreadsheetApp.openById(MASTER_SS_ID);
+    MASTER_TABS.forEach((t) => {
+      const sheet = ss.getSheets().find((s) => s.getSheetId() === t.gid);
+      if (!sheet) return;
+      readMasterNames_(sheet).names.forEach((n) => {
+        const full = n.normalize('NFKC').replace(/\s+/g, '');
+        list.push({ type: t.type, full: full, key: clientKey_(n) });
+      });
+    });
+  } catch (e) {
+    Logger.log('案件管理スプレッドシートを読めませんでした: %s', e.message);
+  }
+  try { cache.put('MASTER_LIST', JSON.stringify(list), 6 * 60 * 60); } catch (e) { /* 大きすぎるときは毎回読む */ }
+  return list;
+}
+
+/** 名簿に載っていればその種別（顧客を優先）、なければ空文字 */
+function lookupMaster_(key, list) {
+  const k = String(key).normalize('NFKC').replace(/\s+/g, '');
+  if (k.length < 2) return '';
+  let found = '';
+  list.forEach((m) => {
+    const hit = m.key === key || m.full === k ||
+      (k.length >= 3 && m.full.indexOf(k) >= 0) || (m.key.length >= 3 && k.indexOf(m.key) >= 0);
+    if (hit && found !== '顧客') found = m.type;
+  });
+  return found;
+}
+
+/** 顧客キーの種別を自動で判定する：'顧客' | '取引先' | '社内・その他' | '要確認' */
+function classifyClient_(key, master) {
   const k = String(key).normalize('NFKC').trim();
   if (!k || k.length <= 1) return '社内・その他';
+  const m = master ? lookupMaster_(k, master) : '';
+  if (m) return m;
   if (NOT_CLIENT_PATTERN.test(k) && !/(株式会社|病院|医院|クリニック|大学|学校|協会|組合|事務所|[店屋亭]$)/.test(k)) return '社内・その他';
   if (CLIENT_PATTERN.test(k)) return '顧客';
   if (k.length > 20 || /[。、を]/.test(k)) return '社内・その他';
@@ -247,8 +315,9 @@ function refreshAliasSheet_(ss, keys) {
   Object.keys(keys).filter((k) => !listed[k]).sort().forEach((k) => rows.push([k, '', '', '']));
 
   const alias = {}, types = {};
+  const master = getMasterList_();
   rows.forEach((r) => {
-    r[2] = classifyClient_(r[0]);
+    r[2] = classifyClient_(r[0], master);
     if (r[1]) alias[String(r[0])] = String(r[1]);
     types[String(r[0])] = CLIENT_TYPES.indexOf(String(r[3])) >= 0 ? String(r[3]) : r[2];
   });
@@ -261,6 +330,7 @@ function refreshAliasSheet_(ss, keys) {
  * Claude にドライブ経由で読んでもらい、「要確認」を判定してもらうための材料。
  */
 function exportClientKeys() {
+  CacheService.getScriptCache().remove('MASTER_LIST'); // 名簿を読み直す
   const sheet = getNippoLog_();
   const counts = {};
   if (sheet.getLastRow() > 1) {
@@ -274,7 +344,19 @@ function exportClientKeys() {
     order.indexOf(info.types[a]) - order.indexOf(info.types[b]) || (counts[b] || 0) - (counts[a] || 0));
   const total = {};
   keys.forEach((k) => { total[info.types[k]] = (total[info.types[k]] || 0) + 1; });
-  const text = '件数: ' + JSON.stringify(total) + '\n種別\t件数\t顧客キー\n' +
+  // どの列を名簿として読んだか（確認用）
+  let masterInfo = '';
+  try {
+    const ss = SpreadsheetApp.openById(MASTER_SS_ID);
+    MASTER_TABS.forEach((t) => {
+      const s = ss.getSheets().find((x) => x.getSheetId() === t.gid);
+      if (!s) { masterInfo += `${t.type}: タブが見つかりません (gid=${t.gid})\n`; return; }
+      const r = readMasterNames_(s);
+      masterInfo += `${t.type}: タブ「${s.getName()}」の列「${r.column}」 ${r.names.length}件 例: ${r.names.slice(0, 15).join(' / ')}\n`;
+      masterInfo += `  先頭3行: ${JSON.stringify(s.getRange(1, 1, Math.min(3, s.getLastRow() || 1), Math.min(15, s.getLastColumn() || 1)).getDisplayValues())}\n`;
+    });
+  } catch (e) { masterInfo = '名簿を読めませんでした: ' + e.message + '\n'; }
+  const text = masterInfo + '件数: ' + JSON.stringify(total) + '\n種別\t件数\t顧客キー\n' +
     keys.map((k) => `${info.types[k]}\t${counts[k] || 0}\t${k}`).join('\n');
 
   const root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
