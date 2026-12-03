@@ -140,7 +140,8 @@ function parseNippo_(raw, created, senderName) {
       return;
     }
     // 「・顧客 先方様/内容」の書き方（岡本さんの以前の書き方）
-    const slash = line.match(/^[・\-\*●○◆]\s*([^\/／]{1,30})[\/／]\s*(.*)$/);
+    // 「1/10納品予定」のような日付の「/」は区切りに使わない
+    const slash = line.match(/^[・\-\*●○◆]\s*([^\/／]{1,30}?)[\/／](?!\d)\s*(.*)$/);
     if (slash && !(last && last[3] && !last[6])) {
       const head2 = slash[1].trim().split(/\s+/);
       newRow(head2[0], head2.slice(1).join(' '), slash[2].trim());
