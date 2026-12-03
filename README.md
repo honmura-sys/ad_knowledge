@@ -26,3 +26,4 @@ Googleチャット（新着の共有は今まで通り）
 | 2 | 放映確認・作業報告の画像を自動保存（[chat-collector](chat-collector/)） | 稼働中（過去分104件回収済み） |
 | 3 | Jコミ資料・企画書などの資料を保存（最新版が分かる「資料一覧」つき） | 稼働中（過去分17件回収済み） |
 | 4 | 社内ポータル（Apps Scriptのウェブアプリ：[PortalPage.html](chat-collector/PortalPage.html)） | 公開済み（社内のみ） |
+| 5 | 日報を顧客ごとに分解し、ポータルに「顧客カルテ」を追加（[Nippo.gs](chat-collector/Nippo.gs)） | 作成済み・反映待ち |

@@ -108,6 +108,8 @@ function collect() {
 
   // ドライブに直接置かれた資料も資料一覧に載せる
   stats.manual = scanManualUploads_(root);
+  // 日報スペースも回収する（Nippo.gs）
+  stats.nippo = collectNippo_(startedAt).rows;
   Logger.log('完了: %s', JSON.stringify(stats));
 }
 
