@@ -512,3 +512,80 @@ function surveyDocs() {
   Logger.log('===== 種類ごとの件数 =====');
   Object.keys(kinds).forEach((k) => Logger.log('%s\t%s', k, kinds[k]));
 }
+
+// ---- 文章の書き方の調査（日報など） ----
+
+const NIPPO_SPACE_NAME = 'spaces/AAQA41o08UY'; // 「日報」スペース
+
+/** 「日報」スペースの投稿の書き方を調べる */
+function surveyNippo() { surveyText_(NIPPO_SPACE_NAME); }
+
+/** 「営業部」スペースの投稿の書き方を調べる */
+function surveyEigyo() { surveyText_(getSpaceName_()); }
+
+/**
+ * 投稿の書き方の規則性を調べてログに出す（何も保存しない）。
+ *   1. 人ごとの投稿数・期間（送信者はIDで表示。名前が取れる場合は名前も）
+ *   2. 曜日・時間帯ごとの投稿数
+ *   3. 「訪問先：」のような「見出し：」の形の行がどれくらい使われているか
+ *   4. 最近の投稿の例（改行は ⏎ で表示）
+ */
+function surveyText_(space) {
+  const SAMPLE = 25;      // 例として出す投稿の数
+  const SAMPLE_LEN = 400; // 例1件あたりの文字数
+  const senders = {}, weekdays = {}, hours = {}, heads = {};
+  const all = [];
+  let total = 0, withText = 0, lengthSum = 0;
+
+  let pageToken;
+  do {
+    const opts = { pageSize: 100, orderBy: 'createTime ASC' };
+    if (pageToken) opts.pageToken = pageToken;
+    const res = Chat.Spaces.Messages.list(space, opts);
+    for (const msg of res.messages || []) {
+      total++;
+      const text = (msg.text || '').normalize('NFKC').trim();
+      const time = new Date(msg.createTime);
+      const id = (msg.sender && msg.sender.name || 'unknown').replace('users/', '');
+      const who = (msg.sender && msg.sender.displayName ? msg.sender.displayName + ' ' : '') + '(' + id.slice(-6) + ')';
+      const day = Utilities.formatDate(time, CONFIG.TZ, 'yyyy-MM-dd');
+
+      const s = senders[who] || (senders[who] = { count: 0, first: day, last: day });
+      s.count++; s.last = day;
+      const wd = '日月火水木金土'[Number(Utilities.formatDate(time, CONFIG.TZ, 'u')) % 7];
+      weekdays[wd] = (weekdays[wd] || 0) + 1;
+      const h = Utilities.formatDate(time, CONFIG.TZ, 'HH') + '時';
+      hours[h] = (hours[h] || 0) + 1;
+
+      if (!text) continue;
+      withText++;
+      lengthSum += text.length;
+      // 「見出し：」「【見出し】」「■見出し」の形の行を数える（1投稿で同じ見出しは1回）
+      const seen = {};
+      text.split('\n').forEach((line) => {
+        const m = line.trim().match(/^(?:[■□●○◆◇・\-\*]\s*)?(?:【([^】]{1,12})】|([^\s:：]{1,12})\s*[:：])/);
+        const head = m && (m[1] || m[2]);
+        if (head && !seen[head]) { seen[head] = true; heads[head] = (heads[head] || 0) + 1; }
+      });
+      all.push({ day: day, hm: Utilities.formatDate(time, CONFIG.TZ, 'HH:mm'), who: who, text: text });
+    }
+    pageToken = res.nextPageToken;
+  } while (pageToken);
+
+  const sortDesc = (obj, key) => Object.keys(obj).sort((a, b) => (key ? obj[b][key] - obj[a][key] : obj[b] - obj[a]));
+  Logger.log('===== 全体 =====');
+  Logger.log('投稿 %s件（文章あり %s件）、平均 %s文字', total, withText, withText ? Math.round(lengthSum / withText) : 0);
+  Logger.log('===== 人ごと（投稿数 / 最初 / 最後） =====');
+  sortDesc(senders, 'count').forEach((k) => Logger.log('%s\t%s件\t%s\t%s', k, senders[k].count, senders[k].first, senders[k].last));
+  Logger.log('===== 曜日 =====');
+  Logger.log('日月火水木金土'.split('').map((d) => d + ':' + (weekdays[d] || 0)).join('  '));
+  Logger.log('===== 時間帯 =====');
+  Logger.log(Object.keys(hours).sort().map((h) => h + ':' + hours[h]).join('  '));
+  Logger.log('===== よく使われる見出し（使われた投稿数） =====');
+  sortDesc(heads).slice(0, 40).forEach((k) => Logger.log('%s\t%s', k, heads[k]));
+  Logger.log('===== 最近の投稿の例（新しい順に%s件） =====', SAMPLE);
+  all.slice(-SAMPLE).reverse().forEach((p) => {
+    const body = p.text.replace(/\n/g, ' ⏎ ');
+    Logger.log('%s %s %s\n%s', p.day, p.hm, p.who, body.length > SAMPLE_LEN ? body.slice(0, SAMPLE_LEN) + '…' : body);
+  });
+}
