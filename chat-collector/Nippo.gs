@@ -16,8 +16,8 @@ const NIPPO_LOG_NAME = '日報データ（自動更新）';
 const NIPPO_HEADER = ['日付', '担当', '区分', '顧客', '顧客キー', '先方担当', '内容', '投稿ID'];
 const NIPPO_SECTIONS = ['外勤・商談', '進行・事務', '共有・相談', '明日の予定'];
 const NIPPO_ALIAS_HEADER = ['顧客キー（自動）', 'まとめる名前（手で入力）', '種別（自動）', '種別（手で直す）'];
-const NIPPO_ALIAS_NOTE = '「まとめる名前」に入れると表記ゆれをまとめて表示します。「種別（手で直す）」に「顧客」「取引先」「社内・その他」を入れると自動判定より優先します。空欄ならそのまま。';
-const CLIENT_TYPES = ['顧客', '要確認', '取引先', '社内・その他'];
+const NIPPO_ALIAS_NOTE = '「まとめる名前」に入れると表記ゆれをまとめて表示します。「種別（手で直す）」に「顧客」「見込み客」「取引先」「社内・その他」を入れると自動判定より優先します。空欄ならそのまま。';
+const CLIENT_TYPES = ['顧客', '見込み客', '要確認', '取引先', '社内・その他'];
 
 /** 手で実行する用：日報を回収する（時間切れなら、もう一度実行すると続きから） */
 function collectNippo() {
@@ -213,60 +213,87 @@ const NOT_CLIENT_PATTERN = new RegExp([
   '^DS$', '^JR$', '駅$', '^担当$', '^内容$', '^結果$', '^その他$', '^なし$', '^他$',
 ].join('|'));
 
-// 案件管理スプレッドシートの「顧客」「仕入先」タブ（URLの gid= の数字でタブを指定）
-const MASTER_SS_ID = '1Sb7R0Ms2FCnUA9nVQj13mUzW4DwPlIdTnEmiok7120E';
-const MASTER_TABS = [{ gid: 0, type: '顧客' }, { gid: 672735237, type: '取引先' }];
+// 顧客・見込み客・取引先の名簿（スプレッドシートのタブ）
+//   gid: URLの「gid=」の数字、または name: タブ名。header: 読む列の見出し（省略すると会社名らしい列を自動で探す）
+const MASTER_SOURCES = [
+  // 【02_52期_案件管理】
+  { ss: '1Sb7R0Ms2FCnUA9nVQj13mUzW4DwPlIdTnEmiok7120E', gid: 0, type: '顧客' },
+  { ss: '1Sb7R0Ms2FCnUA9nVQj13mUzW4DwPlIdTnEmiok7120E', gid: 672735237, type: '取引先' },
+  // 【01_52期_売上実績管理表】
+  { ss: '1mTO0zKQqVIBXQj6NU3Onl9XisDeh4yxd_3jbz9sLyoM', gid: 1137523268, type: '見込み客', header: '会社名' },
+  { ss: '1mTO0zKQqVIBXQj6NU3Onl9XisDeh4yxd_3jbz9sLyoM', name: '■元データ（自動取込）', type: '顧客', header: '顧客名' },
+  { ss: '1mTO0zKQqVIBXQj6NU3Onl9XisDeh4yxd_3jbz9sLyoM', name: '■元データ（自動取込）', type: '取引先', header: '仕入先' },
+];
 const MASTER_HEADER_PATTERN = /(顧客|仕入|取引先|得意先|会社|企業|社名|法人|名称|屋号|団体)/;
+const MASTER_SKIP = /^(社内|営業実績|なし|未定|-|－|ー)$/;
+// 同じ名前が複数の名簿にあるときの優先順
+const MASTER_PRIORITY = ['顧客', '見込み客', '取引先'];
 
 /** タブの中から会社名の列を探して、名前の一覧を返す */
-function readMasterNames_(sheet) {
+function readMasterNames_(sheet, header) {
   const values = sheet.getDataRange().getDisplayValues();
   if (!values.length) return { names: [], column: '' };
-  // 見出し行：先頭10行のうち、会社名らしい見出しがある最初の行
+  // 見出し行：先頭10行のうち、指定の見出し（なければ会社名らしい見出し）がある最初の行
   let headRow = -1, col = -1;
   for (let r = 0; r < Math.min(10, values.length) && col < 0; r++) {
     const cells = values[r].map((v) => String(v).trim());
-    let c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && /名/.test(v) && v.length <= 12);
-    if (c < 0) c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && v.length <= 12);
+    let c;
+    if (header) {
+      c = cells.indexOf(header);
+    } else {
+      c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && /名/.test(v) && v.length <= 12);
+      if (c < 0) c = cells.findIndex((v) => MASTER_HEADER_PATTERN.test(v) && v.length <= 12);
+    }
     if (c >= 0) { headRow = r; col = c; }
   }
-  // 見つからなければ、文字の入ったセルが一番多い列
   if (col < 0) {
+    if (header) return { names: [], column: `「${header}」が見つかりません` };
+    // 見つからなければ、文字の入ったセルが一番多い列
     const score = values[0].map((_, c) => values.filter((row) => /\D{2,}/.test(String(row[c]))).length);
     col = score.indexOf(Math.max.apply(null, score));
   }
+  const seen = {};
   const names = [];
   values.slice(headRow + 1).forEach((row) => {
     const v = String(row[col] || '').trim();
-    if (v.length >= 2 && !/^\d+$/.test(v)) names.push(v);
+    if (v.length < 2 || /^\d+$/.test(v) || MASTER_SKIP.test(v) || seen[v]) return;
+    seen[v] = true;
+    names.push(v);
   });
   return { names: names, column: headRow >= 0 ? values[headRow][col] : `${col + 1}列目` };
 }
 
-/** 顧客・取引先の名簿（6時間キャッシュ）：[{ type, full, key }] */
+/** 名簿の設定1件に対応するタブを開く */
+function openMasterSheet_(src, books) {
+  if (!books[src.ss]) books[src.ss] = SpreadsheetApp.openById(src.ss);
+  const ss = books[src.ss];
+  return src.name ? ss.getSheetByName(src.name) : ss.getSheets().find((s) => s.getSheetId() === src.gid);
+}
+
+/** 顧客・見込み客・取引先の名簿（6時間キャッシュ）：[{ type, full, key }] */
 function getMasterList_() {
   const cache = CacheService.getScriptCache();
   const hit = cache.get('MASTER_LIST');
   if (hit) return JSON.parse(hit);
   const list = [];
-  try {
-    const ss = SpreadsheetApp.openById(MASTER_SS_ID);
-    MASTER_TABS.forEach((t) => {
-      const sheet = ss.getSheets().find((s) => s.getSheetId() === t.gid);
+  const books = {};
+  MASTER_SOURCES.forEach((src) => {
+    try {
+      const sheet = openMasterSheet_(src, books);
       if (!sheet) return;
-      readMasterNames_(sheet).names.forEach((n) => {
+      readMasterNames_(sheet, src.header).names.forEach((n) => {
         const full = n.normalize('NFKC').replace(/\s+/g, '');
-        list.push({ type: t.type, full: full, key: clientKey_(n) });
+        list.push({ type: src.type, full: full, key: clientKey_(n) });
       });
-    });
-  } catch (e) {
-    Logger.log('案件管理スプレッドシートを読めませんでした: %s', e.message);
-  }
+    } catch (e) {
+      Logger.log('名簿を読めませんでした（%s）: %s', src.name || src.gid, e.message);
+    }
+  });
   try { cache.put('MASTER_LIST', JSON.stringify(list), 6 * 60 * 60); } catch (e) { /* 大きすぎるときは毎回読む */ }
   return list;
 }
 
-/** 名簿に載っていればその種別（顧客を優先）、なければ空文字 */
+/** 名簿に載っていればその種別（MASTER_PRIORITY の順で優先）、なければ空文字 */
 function lookupMaster_(key, list) {
   const k = String(key).normalize('NFKC').replace(/\s+/g, '');
   if (k.length < 2) return '';
@@ -274,12 +301,12 @@ function lookupMaster_(key, list) {
   list.forEach((m) => {
     const hit = m.key === key || m.full === k ||
       (k.length >= 3 && m.full.indexOf(k) >= 0) || (m.key.length >= 3 && k.indexOf(m.key) >= 0);
-    if (hit && found !== '顧客') found = m.type;
+    if (hit && (!found || MASTER_PRIORITY.indexOf(m.type) < MASTER_PRIORITY.indexOf(found))) found = m.type;
   });
   return found;
 }
 
-/** 顧客キーの種別を自動で判定する：'顧客' | '取引先' | '社内・その他' | '要確認' */
+/** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '取引先' | '社内・その他' | '要確認' */
 function classifyClient_(key, master) {
   const k = String(key).normalize('NFKC').trim();
   if (!k || k.length <= 1) return '社内・その他';
@@ -305,10 +332,10 @@ function refreshAliasSheet_(ss, keys) {
     sheet.setColumnWidth(3, 110);
     sheet.setColumnWidth(4, 140);
     sheet.setFrozenRows(1);
-    const rule = SpreadsheetApp.newDataValidation().requireValueInList(['顧客', '取引先', '社内・その他'], true)
-      .setAllowInvalid(true).build();
-    sheet.getRange('D2:D').setDataValidation(rule);
   }
+  const rule = SpreadsheetApp.newDataValidation().requireValueInList(['顧客', '見込み客', '取引先', '社内・その他'], true)
+    .setAllowInvalid(true).build();
+  sheet.getRange('D2:D').setDataValidation(rule);
   const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues() : [];
   const listed = {};
   rows.forEach((r) => { listed[r[0]] = true; });
@@ -346,16 +373,16 @@ function exportClientKeys() {
   keys.forEach((k) => { total[info.types[k]] = (total[info.types[k]] || 0) + 1; });
   // どの列を名簿として読んだか（確認用）
   let masterInfo = '';
-  try {
-    const ss = SpreadsheetApp.openById(MASTER_SS_ID);
-    MASTER_TABS.forEach((t) => {
-      const s = ss.getSheets().find((x) => x.getSheetId() === t.gid);
-      if (!s) { masterInfo += `${t.type}: タブが見つかりません (gid=${t.gid})\n`; return; }
-      const r = readMasterNames_(s);
-      masterInfo += `${t.type}: タブ「${s.getName()}」の列「${r.column}」 ${r.names.length}件 例: ${r.names.slice(0, 15).join(' / ')}\n`;
+  const books = {};
+  MASTER_SOURCES.forEach((src) => {
+    try {
+      const s = openMasterSheet_(src, books);
+      if (!s) { masterInfo += `${src.type}: タブが見つかりません (${src.name || 'gid=' + src.gid})\n`; return; }
+      const r = readMasterNames_(s, src.header);
+      masterInfo += `${src.type}: 「${books[src.ss].getName()}」のタブ「${s.getName()}」の列「${r.column}」 ${r.names.length}件 例: ${r.names.slice(0, 15).join(' / ')}\n`;
       masterInfo += `  先頭3行: ${JSON.stringify(s.getRange(1, 1, Math.min(3, s.getLastRow() || 1), Math.min(15, s.getLastColumn() || 1)).getDisplayValues())}\n`;
-    });
-  } catch (e) { masterInfo = '名簿を読めませんでした: ' + e.message + '\n'; }
+    } catch (e) { masterInfo += `${src.type}: 読めませんでした（${e.message}）\n`; }
+  });
   const text = masterInfo + '件数: ' + JSON.stringify(total) + '\n種別\t件数\t顧客キー\n' +
     keys.map((k) => `${info.types[k]}\t${counts[k] || 0}\t${k}`).join('\n');
 
