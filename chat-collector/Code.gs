@@ -565,7 +565,7 @@ function surveyText_(space) {
       text.split('\n').forEach((line) => {
         const m = line.trim().match(/^(?:[■□●○◆◇・\-\*]\s*)?(?:【([^】]{1,12})】|([^\s:：]{1,12})\s*[:：])/);
         const head = m && (m[1] || m[2]);
-        if (head && !seen[head]) { seen[head] = true; heads[head] = (heads[head] || 0) + 1; }
+        if (head && !/^https?$/.test(head) && !seen[head]) { seen[head] = true; heads[head] = (heads[head] || 0) + 1; }
       });
       all.push({ day: day, hm: Utilities.formatDate(time, CONFIG.TZ, 'HH:mm'), who: who, text: text });
     }
