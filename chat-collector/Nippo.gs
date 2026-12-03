@@ -16,22 +16,26 @@ const NIPPO_LOG_NAME = '日報データ（自動更新）';
 const NIPPO_HEADER = ['日付', '担当', '区分', '顧客', '顧客キー', '先方担当', '内容', '投稿ID'];
 const NIPPO_SECTIONS = ['外勤・商談', '進行・事務', '共有・相談', '明日の予定'];
 const NIPPO_ALIAS_HEADER = ['顧客キー（自動）', 'まとめる名前（手で入力）', '種別（自動）', '種別（手で直す）'];
-const NIPPO_ALIAS_NOTE = '「まとめる名前」に入れると表記ゆれをまとめて表示します。「種別（手で直す）」に「顧客」「見込み客」「取引先」「社内・その他」を入れると自動判定より優先します。空欄ならそのまま。';
-const CLIENT_TYPES = ['顧客', '見込み客', '要確認', '取引先', '社内・その他'];
-// 顧客区分（取引の有無と始まった時期）
+const NIPPO_ALIAS_NOTE = '「まとめる名前」に入れると表記ゆれをまとめて表示します。「種別（手で直す）」に「顧客」「媒体社」「取引先」「社内・その他」を入れると自動判定より優先します（「顧客台帳」シートの種別がさらに優先）。空欄ならそのまま。';
+// 種別。媒体社＝JR・バス・新聞などの媒体を持つ会社で、うちが販売代理するところ（顧客ではない）
+const CLIENT_TYPES = ['顧客', '見込み客', '要確認', '媒体社', '取引先', '社内・その他'];
+// 顧客区分（会社のルール：5年以内に取引がなければ新規）
 const STAGES = ['既存顧客', '新規顧客', '見込み客'];
-// 日報で「取引があった」とみなす言葉
-const DEAL_WORDS = /(受注|成約|契約(締結|成立|完了|更新|継続|いただ|を?いただ)|ご契約|申込(書)?.{0,8}(受領|いただ|回収|頂)|発注(を)?(いただ|頂|受け)|正式(に)?(依頼|発注|決定|受注)|納品(完了|済|しました|した|予定)?|校了|入金|請求書(発行|送付|提出)|継続(決定|確定|受注|いただ|頂|掲出)|更新(決定|確定)|掲出(開始|中))/;
-// 同じ行にあれば取引とはみなさない言葉
-const NO_DEAL_WORDS = /(失注|見送|不採用|断られ|ムリ|無理|保留|検討中|できず|ならず|難しい|未定|かどうか|予定なし)/;
-// 日報で「新規の取引」とみなす言葉
-const NEW_DEAL_WORDS = /(新規(受注|契約|成約|取引|獲得|顧客|案件獲得)|初(受注|取引|契約|発注|案件)|初めての(ご)?(依頼|発注|取引|ご依頼))/;
-// 継続中の契約（電柱看板・JR看板などは案件管理に載らず、日報にだけ「継続」と出てくる）。あれば既存顧客
-const CONTINUE_WORDS = /(継続|契約更新|更新(手続|契約|時期|案内|確認|の確認)|据え?置き|掲出中|契約中|次年度|年間契約)/;
-// 同じ行にあれば継続とはみなさない言葉
-const NO_CONTINUE_WORDS = /(解約|撤去|打ち?切|継続(しない|なし|されない|せず|不可|見送|ならず|は難し))/;
-// 取引の始まりがこの日数以内なら「新規顧客」
-const NEW_CLIENT_DAYS = 365;
+// 期の始まりの月（52期＝2026年9月〜）と、期の番号のずれ（2026年9月始まり → 52期）
+const KI_START_MONTH = 9;
+const KI_OFFSET = 1974;
+// 新規とみなす、前回の取引からの年数
+const NEW_CLIENT_YEARS = 5;
+// 日報で「取引があった」とみなす言葉（はっきり決まったものだけ）
+const DEAL_WORDS = /(受注|成約|契約(締結|成立|完了|いただ|頂)|ご契約いただ|申込書?.{0,8}(受領|回収|いただ|頂)|発注(を)?(いただ|頂|受け)|正式(に)?(依頼|発注|受注)|納品(完了|済|しました|した|いたしました|$)|校了|入金(確認|済|あり|いただ)|掲出(開始|しました))/;
+// 同じ文（「。」まで）にあれば取引とはみなさない言葉（見込み・予定・失注など）
+const NO_DEAL_WORDS = /(失注|見送|不採用|断られ|ムリ|無理|保留|検討|できず|ならず|難しい|未定|かどうか|可能性|見込|目指|狙|期待|したい|に向け|次第|できれば|予定|提案)/;
+// 媒体の言葉のすぐ近くに「継続・更新・解約・撤去」があれば、その媒体の契約がある（電柱・JR看板などは案件管理に載らない）
+const MEDIA_WORD = '(看板|電柱|駅|DS|サイネージ|ベンチ|ナビタ|時刻表|野立|平額|電照|建植|ポスター|媒体|掲示板|バナー|ラッピング|広告)';
+const CONTRACT_WORD = '(継続|契約更新|更新|掲出中|契約中|解約|撤去)';
+const CONTRACT_EVIDENCE = new RegExp(MEDIA_WORD + '[^。\\n]{0,12}' + CONTRACT_WORD + '|' + CONTRACT_WORD + '[^。\\n]{0,4}' + MEDIA_WORD);
+// 媒体社（名前で判定。名簿の取引先や、日報だけに出てくる媒体の会社）
+const MEDIA_OWNER = /(Jコミ|JRコミュニケーションズ|JR西日本|新聞(社|アド)|テレビ|放送|^RCC|ラジオ|エフエム|ちゅピCOM|メディアプレス|メディアネット|メディアジャンクション|広告社|通信社|表示灯|おのみちバス|キョウエイアド|マイクロアド|アドプレックス)/;
 
 /** 手で実行する用：日報を回収する（時間切れなら、もう一度実行すると続きから） */
 function collectNippo() {
@@ -402,7 +406,7 @@ const KNOWN_TYPES = {
     '東京海上日動', '平喜酒造', '神露酒造', '餅之助', 'スリール', 'リョービ', '備後茶量', 'トウショク', '日本運搬機械', '誠和', '野村鍍金',
     'あぶと観光汽船', 'うみとうみ', 'うみとうみへ', '新倉敷メディカルスクエア', '倉敷メディカルスクエア', 'カープランニング', 'カープランニング広島',
     'ジャパンマリンユナイテッド', 'JMU因島', 'ホリデー車検', '尾道ゴルフ観光', '福原水産', 'さすがや', 'エアポートエイジェンシー', 'エイシン',
-    'メルシー', '中央交通', '村上りゅういち', '村上', '西川組', '西日本アニマルアシスト', '高須小PTA', '高西中PTA', 'NX備通', 'つだ接骨院',
+    'メルシー', '村上りゅういち', '村上', '西川組', '西日本アニマルアシスト', '高須小PTA', '高西中PTA', 'NX備通', 'つだ接骨院',
     'アリアンスセキュリティー', 'アリアンスセキュリティ', 'セキュ', 'カルピオ', 'グローカルマーケティング', 'ケイビランド', 'ペットセレモニーあず',
     '三藤医療器', '内海エンジニアリング', '吾割安', '尾道警備保障', 'ABCマート', 'ABC', 'CHIHARA', 'CSK', 'M\'sトライ', 'M’sトライ',
     'M’Sトライ', 'STAYGOLD', 'はっけん', 'みはらポポロ', 'サムライコーポレーション', 'サンセイジェネリック', 'タッケン', 'トリミングカーTreat',
@@ -419,9 +423,13 @@ const KNOWN_TYPES = {
     '河野温泉', '相続遺言サポートかえで', '鹿島朝日福山キャンパス', '鉄板焼伊万里', '伊万里', 'クリーンアップサービス', 'オキ', '地主・藤井',
     '石井院', 'おふくろの店', 'ロイヤル', 'ケイビランド', 'ひろくま缶', '中林整形外科', 'みゆきレター', '中小企業家同友会事務局', '尾道市農林水産課', 'ひまわり工業', '広報おのみち4月号', '中央交通・島ごころ', '井田司法書士・SAWADA', '尾道ええもんや', 'ひがき眼科', 'ぎおん皮膚科', 'ひらはら会', 'すみはら塾', '伊万里・意匠変更', '瀬戸田カーニバルチラシの進行完結', '合同代行',
   ],
+  媒体社: [
+    'Jコミ', 'Jコミ/井原', 'Jコミ本社', 'Jコミ岡山', 'Jコミ中国', 'JRコミュニケーションズ', '広島テレビ', '中国新聞アド', '表示灯', '交通新聞社',
+    'メディアプレス瀬戸内', '関西広告社', '中央交通',
+  ],
   取引先: [
-    '読宣WEST', '読宣West', '読宣', '近宣', 'POPプロダクツ', 'P.O.Pプロダクツ', '広島テレビ', 'JRコミュニケーションズ', 'Jコミ', 'Jコミ/井原',
-    'Jコミ本社', '中国新聞アド', 'DDDグラフィックス', '尾道市シルバー人材センター', '三和綜合印刷', '関西仮設', '藤井塗装', '表示灯', '交通新聞社', 'ティーエーシー', 'ティーエイシー', 'プリステ',
+    '読宣WEST', '読宣West', '読宣', '近宣', 'POPプロダクツ', 'P.O.Pプロダクツ', 'DDDグラフィックス', '尾道市シルバー人材センター', '三和綜合印刷',
+    '関西仮設', '藤井塗装', 'ティーエーシー', 'ティーエイシー', 'プリステ',
   ],
   '社内・その他': [
     'JR関係', 'JR媒体', 'JR関連', '尾道駅平額', '看板', 'マグネットシート', 'キャラ', '定期訪問', '自社システム開発', '挨拶回り', '顔つなぎ訪問',
@@ -532,11 +540,12 @@ function getProjects_(master) {
   return out;
 }
 
-/** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '取引先' | '社内・その他' | '要確認' */
+/** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '媒体社' | '取引先' | '社内・その他' | '要確認' */
 function classifyClient_(key, master) {
   const k = String(key).normalize('NFKC').trim();
   if (!k || k.length <= 1) return '社内・その他';
   if (KNOWN_TYPE_OF[k]) return KNOWN_TYPE_OF[k];
+  if (MEDIA_OWNER.test(k) && !PUBLIC_BODY.test(k)) return '媒体社';
   const m = master ? lookupMaster_(k, master) : '';
   if (m) return m;
   const strongName = /(株式会社|病院|医院|クリニック|大学|学校|協会|組合|事務所|委員会|市役所|役場|課$|[店屋亭]$)/.test(k);
@@ -562,7 +571,7 @@ function refreshAliasSheet_(ss, keys) {
     sheet.setColumnWidth(4, 140);
     sheet.setFrozenRows(1);
   }
-  const rule = SpreadsheetApp.newDataValidation().requireValueInList(['既存顧客', '新規顧客', '見込み客', '顧客', '取引先', '社内・その他'], true)
+  const rule = SpreadsheetApp.newDataValidation().requireValueInList(['既存顧客', '新規顧客', '見込み客', '顧客', '媒体社', '取引先', '社内・その他'], true)
     .setAllowInvalid(true).build();
   sheet.getRange('D2:D').setDataValidation(rule);
   const old = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues() : [];
@@ -636,78 +645,199 @@ function exportClientKeys() {
   Logger.log('顧客判定チェック.txt を書き出しました: %s', JSON.stringify(total));
 }
 
+// ---- 顧客台帳（1社1行。種別・区分は人が確定し、自動の判定は「候補」として横に出す） ----
+
+const LEDGER_NAME = '顧客台帳';
+const LEDGER_HEADER = ['顧客名', '種別（手で直す）', '区分（確定）', '前回の取引（今期より前／西暦年 か なし）', '継続中の媒体', 'メモ・確認者',
+  '自動：種別', '自動：区分の候補', '候補の根拠', '日報件数', '案件（完了／全部）', '最終接触', '主担当'];
+const LEDGER_MANUAL = 6; // A〜F列は人が入力する列。G列から右は毎回自動で書き直す
+const LEDGER_TYPES = ['顧客', '媒体社', '取引先', '社内・その他'];
+const LEDGER_NOTES = {
+  1: '日報・案件管理の顧客名（名寄せシートでまとめた後の名前）。この列は変えないでください。',
+  2: '自動の種別が違うときだけ選ぶ。媒体社＝JR・バス・新聞など媒体を持つ会社で、うちが販売代理するところ。',
+  3: '確認できたら選ぶ。選んだものがポータルの区分になります。空欄のあいだは「候補」として？付きで出ます。',
+  4: '紙の記録などで分かる、今期より前の最後の取引の年（例：2019）。取引がなければ「なし」。入れると5年ルールで既存／新規を決めます。',
+  5: '電柱・JR看板など、案件管理に載らない継続中の契約（例：JR松永駅平額、電柱2本）。',
+};
+
+/** 今期の始まりの日と期の番号（2026年9月〜 → 52期） */
+function kiInfo_(today) {
+  const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+  const sy = m >= KI_START_MONTH ? y : y - 1;
+  return { start: sy + '-' + ('0' + KI_START_MONTH).slice(-2) + '-01', no: sy - KI_OFFSET };
+}
+
+/** 「前回の取引」の入力を年にする：数値の年、'none'（なし）、null（未入力・読めない） */
+function parsePrevTrade_(v) {
+  const t = String(v || '').normalize('NFKC').trim();
+  if (!t) return null;
+  if (/(なし|無し|無|ない)/.test(t)) return 'none';
+  let m = t.match(/(19|20)\d{2}/);
+  if (m) return Number(m[0]);
+  m = t.match(/(?:R|令和)(\d{1,2})/);
+  if (m) return 2018 + Number(m[1]);
+  m = t.match(/(?:H|平成)(\d{1,2})/);
+  if (m) return 1988 + Number(m[1]);
+  return null;
+}
+
+/** 顧客台帳シートを開く（なければ作る）。見出し・入力規則をそろえる */
+function openLedger_(ss) {
+  let sheet = ss.getSheetByName(LEDGER_NAME);
+  if (!sheet) sheet = ss.insertSheet(LEDGER_NAME);
+  if (sheet.getRange(1, 1, 1, LEDGER_HEADER.length).getDisplayValues()[0].join('|') !== LEDGER_HEADER.join('|')) {
+    sheet.getRange(1, 1, 1, LEDGER_HEADER.length).setValues([LEDGER_HEADER]).setFontWeight('bold').setWrap(true);
+    sheet.getRange(1, 1, 1, LEDGER_MANUAL).setBackground('#fff4d6');
+    sheet.getRange(1, LEDGER_MANUAL + 1, 1, LEDGER_HEADER.length - LEDGER_MANUAL).setBackground('#eeeeee');
+    Object.keys(LEDGER_NOTES).forEach((c) => sheet.getRange(1, Number(c)).setNote(LEDGER_NOTES[c]));
+    sheet.setFrozenRows(1);
+    sheet.setFrozenColumns(1);
+    [200, 110, 110, 150, 200, 160, 90, 100, 420, 70, 90, 90, 90].forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+    sheet.getRange('B2:B').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(LEDGER_TYPES, true).setAllowInvalid(true).build());
+    sheet.getRange('C2:C').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STAGES, true).setAllowInvalid(true).build());
+  }
+  return sheet;
+}
+
+/** 顧客台帳の手入力の列を読む。戻り値: { sheet, keys: [A列の顧客名], byKey: { 顧客名: { type, stage, prev, prevText, media, memo } } } */
+function readLedger_(ss) {
+  const sheet = openLedger_(ss);
+  const n = sheet.getLastRow() - 1;
+  const vals = n > 0 ? sheet.getRange(2, 1, n, LEDGER_MANUAL).getDisplayValues() : [];
+  const byKey = {};
+  const keys = vals.map((r) => {
+    const k = String(r[0]).trim();
+    if (k && !byKey[k]) {
+      byKey[k] = { type: r[1].trim(), stage: r[2].trim(), prev: parsePrevTrade_(r[3]), prevText: r[3].trim(), media: r[4].trim(), memo: r[5].trim() };
+    }
+    return k;
+  });
+  return { sheet: sheet, keys: keys, byKey: byKey };
+}
+
 /**
- * 顧客区分を決める：取引の記録（日報の「受注・納品・契約…」、案件管理の完了・受注案件）があれば顧客、なければ見込み客。
- * 顧客のうち、取引の始まりが NEW_CLIENT_DAYS 日以内（または案件管理・日報で「新規」とある）なら新規顧客、それ以外は既存顧客。
- * 日報の記録が始まってすぐ（60日以内）から出てくる顧客は、それより前からの付き合いとみなして既存顧客にする。
- * 戻り値: { 顧客名: { stage, reason } }
+ * 顧客台帳の自動の列（G列から右）を書き直し、まだない顧客を下に足す。手入力の列（A〜F）は書き換えない。
+ * auto: { 顧客名: [自動の種別, 区分の候補, 根拠, 日報件数, 案件, 最終接触, 主担当] }
  */
-function judgeStages_(entries, projects, types, stageFix) {
+function writeLedger_(led, auto, force) {
+  const sheet = led.sheet;
+  const listed = {};
+  led.keys.forEach((k) => { listed[k] = true; });
+  const listType = { '顧客': 1, '見込み客': 1, '要確認': 1, '媒体社': 1 };
+  const add = Object.keys(auto).filter((k) => !listed[k] && listType[auto[k][0]])
+    .sort((a, b) => (auto[b][3] || 0) - (auto[a][3] || 0) || (a < b ? -1 : 1));
+  const props = PropertiesService.getScriptProperties();
+  const last = Number(props.getProperty('LEDGER_AT') || 0);
+  if (!force && !add.length && Date.now() - last < 30 * 60 * 1000) return; // 30分以内に書いたばかりなら省く
+  const width = LEDGER_HEADER.length - LEDGER_MANUAL;
+  const blank = ['', '', '（いまの日報・案件管理には出てこない）', 0, '', '', ''];
+  if (led.keys.length) {
+    sheet.getRange(2, LEDGER_MANUAL + 1, led.keys.length, width).setValues(led.keys.map((k) => (k && auto[k]) || blank));
+  }
+  if (add.length) {
+    sheet.getRange(2 + led.keys.length, 1, add.length, LEDGER_HEADER.length)
+      .setValues(add.map((k) => [k, '', '', '', '', ''].concat(auto[k])));
+  }
+  props.setProperty('LEDGER_AT', String(Date.now()));
+}
+
+/**
+ * 顧客区分を決める。会社のルール：前回の取引から5年以上あいていれば（または初めてなら）新規顧客。
+ *   ① 顧客台帳の「区分（確定）」があればそれ（確定）。
+ *   ② 「前回の取引」が入っていれば、5年ルールで既存／新規／見込みを決める（確定）。
+ *   ③ どちらもなければ、日報・案件管理から「候補」を出す（未確認）。
+ *      媒体の契約（「JR松永駅平額看板 継続」など）か、前期に取引 → 既存の候補。今期に初めて取引 → 新規の候補。取引の記録なし → 見込みの候補。
+ * 取引の記録＝案件管理の完了・受注・制作中などの案件、日報の「受注・申込書受領・発注いただき・納品完了・校了」など（同じ行に「検討・予定・可能性・失注」などがあれば数えない）。
+ * 戻り値: { 顧客名: { stage, reason, fixed } }
+ */
+function judgeStages_(entries, projects, types, fixes, attack) {
   const today = Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd');
-  const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
-  let dataStart = '';
-  entries.forEach((e) => { if (e[0] && (!dataStart || e[0] < dataStart)) dataStart = e[0]; });
+  const ki = kiInfo_(today);
+  let dataStart = today;
+  entries.forEach((e) => { if (e[0] && e[0] < dataStart) dataStart = e[0]; });
+  const clip = (t) => String(t).replace(/\s+/g, ' ').slice(0, 45);
   const info = {};
-  const get = (k) => info[k] || (info[k] = { first: '', deal: '', dealText: '', newHint: '', cont: '', contText: '' });
+  const get = (k) => info[k] || (info[k] = { deal: '', dealText: '', contract: '', contractText: '' });
   entries.forEach((e) => {
     const s = get(e[3]);
-    if (!s.first || e[0] < s.first) s.first = e[0];
-    // 日報での書き方（「庵谷内科様の電柱看板継続」など）も合わせて見る
     const all = e[4] + ' ' + e[6];
-    if (CONTINUE_WORDS.test(all) && !NO_CONTINUE_WORDS.test(all) && (!s.cont || e[0] > s.cont)) {
-      s.cont = e[0]; s.contText = '日報 ' + e[0] + '（' + e[1] + '）「' + all.replace(/\s+/g, ' ').slice(0, 40) + '」';
-    }
-    // 解約・撤去の話があるなら、それまで契約していた（既存顧客）
-    if (/(解約|撤去)/.test(all) && !/(撤去作業|撤去日|設置・撤去)/.test(all) && !s.ended) {
-      s.ended = '日報 ' + e[0] + '（' + e[1] + '）「' + all.replace(/\s+/g, ' ').slice(0, 40) + '」';
+    if (CONTRACT_EVIDENCE.test(all) && (!s.contract || e[0] < s.contract)) {
+      s.contract = e[0];
+      s.contractText = '日報 ' + e[0] + '（' + e[1] + '）「' + clip(all) + '」';
     }
     if (e[2] === '明日の予定') return;
-    const text = all;
-    if (DEAL_WORDS.test(text) && !NO_DEAL_WORDS.test(text) && (!s.deal || e[0] < s.deal)) {
-      s.deal = e[0]; s.dealText = '日報 ' + e[0] + '（' + e[1] + '）「' + text.slice(0, 40) + '」';
+    if (isDeal_(all) && (!s.deal || e[0] < s.deal)) {
+      s.deal = e[0];
+      s.dealText = '日報 ' + e[0] + '（' + e[1] + '）「' + clip(all) + '」';
     }
-    if (NEW_DEAL_WORDS.test(text) && !s.newHint) s.newHint = '日報 ' + e[0] + '「' + text.slice(0, 40) + '」';
   });
   Object.keys(projects).forEach((k) => {
     const s = get(k);
     projects[k].forEach((p) => {
-      if (p.date && (!s.first || p.date < s.first)) s.first = p.date;
-      const lost = /失注|中止|キャンセル|不採用/.test(p.status);
-      const won = !lost && !/見積|提案|検討/.test(p.status);
-      if (won && p.date && (!s.deal || p.date < s.deal)) { s.deal = p.date; s.dealText = '案件 ' + p.date + '「' + (p.title || p.items[0] || '') + '」' + p.status; }
-      if (won && (/新/.test(p.newDeal) || /^新/.test(p.newDeal)) && !s.newHint) s.newHint = '案件管理の新規取引「' + (p.title || '') + '」';
+      const won = /(完了|受注|制作中|発注済|納品)/.test(p.status) && !/(失注|中止|キャンセル|不採用)/.test(p.status);
+      if (won && p.date && (!s.deal || p.date < s.deal)) {
+        s.deal = p.date;
+        s.dealText = '案件 ' + p.date + '「' + clip(p.title || p.items[0] || '') + '」' + p.status;
+      }
     });
   });
+  const kiName = ki.no + '期（' + ki.start.slice(0, 7) + '〜）';
   const out = {};
   Object.keys(types).forEach((k) => {
+    const f = fixes[k] || {};
+    if (STAGES.indexOf(f.stage) >= 0) {
+      out[k] = { stage: f.stage, reason: '顧客台帳で確定' + (f.memo ? '（' + f.memo + '）' : ''), fixed: true };
+      return;
+    }
     const t = types[k];
-    if (stageFix[k]) { out[k] = { stage: stageFix[k], reason: '名寄せシートで指定' }; return; }
-    if (t === '取引先' || t === '社内・その他') return;
+    if (t === '取引先' || t === '社内・その他' || t === '媒体社') return;
     const s = info[k] || get(k);
-    if (s.cont) {
-      out[k] = { stage: '既存顧客', reason: '継続中の契約 ' + s.contText + (s.deal ? '・取引 ' + s.dealText : '') };
+    const firsts = [s.contract, s.deal].filter(Boolean).sort();
+    const first = firsts[0] || '';
+    const ev = s.contract ? '媒体の契約 ' + s.contractText : s.deal ? '取引 ' + s.dealText : '';
+    if (f.prev !== null && f.prev !== undefined) {
+      // 前回の取引が分かっている → 5年ルール（確定）
+      const prevText = f.prev === 'none' ? '前回の取引なし' : '前回の取引 ' + f.prev + '年';
+      const recent = (base) => f.prev !== 'none' && f.prev >= base - NEW_CLIENT_YEARS;
+      if (!first) {
+        out[k] = recent(Number(today.slice(0, 4)))
+          ? { stage: '既存顧客', reason: prevText + '（5年以内）・今の取引の記録はなし', fixed: true }
+          : { stage: '見込み客', reason: prevText + '・取引の記録なし', fixed: true };
+      } else if (first < ki.start) {
+        out[k] = { stage: '既存顧客', reason: '前期までに取引 ' + ev, fixed: true };
+      } else {
+        out[k] = recent(Number(first.slice(0, 4)))
+          ? { stage: '既存顧客', reason: prevText + '（5年以内）・' + ev, fixed: true }
+          : { stage: '新規顧客', reason: prevText + '・' + kiName + 'に取引 ' + ev, fixed: true };
+      }
       return;
     }
-    if (!s.deal && s.ended) {
-      out[k] = { stage: '既存顧客', reason: '解約・撤去の話あり（それまで契約）' + s.ended };
-      return;
-    }
-    if (!s.deal) {
-      out[k] = { stage: '見込み客', reason: '取引の記録（受注・納品・契約・継続など）が見つからない' + (s.first ? '・初出 ' + s.first : '') };
-      return;
-    }
-    const lateStart = s.first && dataStart && days(dataStart, s.first) > 60;
-    if (s.newHint || (lateStart && days(s.first, today) <= NEW_CLIENT_DAYS)) {
-      out[k] = { stage: '新規顧客', reason: (s.newHint || '初出 ' + s.first + '（' + days(s.first, today) + '日前）') + '・取引 ' + s.dealText };
+    // 候補（未確認）
+    if (s.contract) {
+      out[k] = { stage: '既存顧客', reason: '候補：媒体の契約あり ' + s.contractText, fixed: false };
+    } else if (s.deal && s.deal < ki.start) {
+      out[k] = { stage: '既存顧客', reason: '候補：前期に取引 ' + s.dealText, fixed: false };
+    } else if (s.deal) {
+      out[k] = { stage: '新規顧客', reason: '候補：' + kiName + 'に取引 ' + s.dealText + '。記録は ' + dataStart +
+        ' からしかないため、5年以内に取引がなければ新規（台帳の「前回の取引」に年か「なし」を入れると確定）', fixed: false };
     } else {
-      out[k] = { stage: '既存顧客', reason: '取引 ' + s.dealText + (lateStart ? '・初出 ' + s.first : '・日報の記録開始時から登場') };
+      const a = attack && attack[k] && attack[k][0];
+      out[k] = { stage: '見込み客', reason: '候補：取引の記録なし' + (a ? '・アタックリスト「' + [a.status, a.item].filter(Boolean).join(' ') + '」' : ''), fixed: false };
     }
   });
   return out;
 }
 
+/** 日報の文に取引の記録があるか（文ごとに見て、「検討・予定・可能性」などがある文は数えない） */
+function isDeal_(text) {
+  return String(text).split(/[。\n]|\s{2,}/).some((t) => {
+    t = t.trim();
+    return t && DEAL_WORDS.test(t) && !NO_DEAL_WORDS.test(t);
+  });
+}
+
 /** ポータル用：顧客カルテのデータ */
-function getNippoData() {
+function getNippoData(forceLedger) {
   const sheet = getNippoLog_();
   const ss = sheet.getParent();
   const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 7).getValues() : [];
@@ -741,10 +871,6 @@ function getNippoData() {
     projects[key] = (projects[key] || []).concat(projRaw[k]);
     if (!types[key]) types[key] = info.types[k] || classifyClient_(k, master);
   });
-  const stageFix = {};
-  Object.keys(info.stageFix).forEach((k) => { stageFix[info.alias[k] || k] = info.stageFix[k]; });
-  const stages = judgeStages_(entries, projects, types, stageFix);
-
   // アタックリストの状況（まとめる名前にそろえる）
   const attackRaw = getAttackList_(master);
   const attack = {};
@@ -752,24 +878,70 @@ function getNippoData() {
     const key = info.alias[k] || k;
     attack[key] = (attack[key] || []).concat(attackRaw[k]);
   });
+
+  // 顧客台帳の手入力（種別・区分・前回の取引）を優先する。名寄せシートD列の区分も確定として使う
+  const autoTypes = Object.assign({}, types);
+  const led = readLedger_(ss);
+  const fixes = {};
+  Object.keys(info.stageFix).forEach((k) => { fixes[info.alias[k] || k] = { stage: info.stageFix[k], prev: null }; });
+  Object.keys(led.byKey).forEach((k) => {
+    const L = led.byKey[k];
+    if (LEDGER_TYPES.indexOf(L.type) >= 0) types[k] = L.type;
+    else if (STAGES.indexOf(L.stage) >= 0 && types[k] !== '顧客') types[k] = L.stage === '見込み客' ? '見込み客' : '顧客';
+    if (!types[k]) return; // 日報・案件管理に出てこない名前
+    fixes[k] = { stage: L.stage || (fixes[k] && fixes[k].stage) || '', prev: L.prev, memo: L.memo };
+  });
+  const stages = judgeStages_(entries, projects, types, fixes, attack);
+
+  // 顧客台帳の自動の列（件数・最終接触・主担当・候補）
+  const stat = {};
+  entries.forEach((e) => {
+    const s = stat[e[3]] || (stat[e[3]] = { n: 0, last: '', people: {} });
+    s.n++;
+    if (e[0] > s.last) s.last = e[0];
+    s.people[e[1]] = (s.people[e[1]] || 0) + 1;
+  });
+  const auto = {};
+  Object.keys(types).forEach((k) => {
+    const s = stat[k] || { n: 0, last: '', people: {} };
+    const ps = projects[k] || [];
+    const done = ps.filter((p) => /完了/.test(p.status)).length;
+    const main = Object.keys(s.people).sort((a, b) => s.people[b] - s.people[a])[0] || (ps[0] && ps[0].sales) || '';
+    const st = stages[k];
+    auto[k] = [autoTypes[k] || types[k], st ? st.stage + (st.fixed ? '' : '？') : '', st ? st.reason : '', s.n,
+      ps.length ? done + '／' + ps.length : '', s.last || (ps[0] && ps[0].date) || '', main];
+  });
+  try { writeLedger_(led, auto, forceLedger === true); } catch (e) { Logger.log('顧客台帳を書けませんでした: %s', e.message); }
+
   return {
     entries: entries, types: types, stages: stages, attack: attack, projects: projects, url: ss.getUrl(),
+    ledgerUrl: ss.getUrl() + '#gid=' + led.sheet.getSheetId(),
     projectUrl: 'https://docs.google.com/spreadsheets/d/' + PROJECT_SOURCE.ss + '/edit#gid=' + PROJECT_SOURCE.gid,
   };
 }
 
-/** 確認用：顧客区分（既存顧客・新規顧客・見込み客）と根拠を「顧客区分チェック.txt」に書き出す */
+/** 手で実行する用：顧客台帳を今すぐ最新にする（初回はこれで台帳ができます） */
+function refreshLedger() {
+  CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST', 'PROJECTS']);
+  getNippoData(true);
+  exportStages();
+}
+
+/** 確認用：顧客区分（確定／候補）と根拠を「顧客区分チェック.txt」に書き出す */
 function exportStages() {
   CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST', 'PROJECTS']);
-  const d = getNippoData();
+  const d = getNippoData(true);
   const count = {};
   d.entries.forEach((e) => { count[e[3]] = (count[e[3]] || 0) + 1; });
+  const label = (k) => d.stages[k].stage + (d.stages[k].fixed ? '' : '（候補）');
   const keys = Object.keys(d.stages).sort((a, b) =>
+    (d.stages[b].fixed ? 1 : 0) - (d.stages[a].fixed ? 1 : 0) ||
     STAGES.indexOf(d.stages[a].stage) - STAGES.indexOf(d.stages[b].stage) || (count[b] || 0) - (count[a] || 0));
   const total = {};
-  keys.forEach((k) => { total[d.stages[k].stage] = (total[d.stages[k].stage] || 0) + 1; });
-  const text = '件数: ' + JSON.stringify(total) + '\n区分\t日報件数\t案件数\t顧客\t根拠\n' +
-    keys.map((k) => [d.stages[k].stage, count[k] || 0, (d.projects[k] || []).length, k, d.stages[k].reason].join('\t')).join('\n');
+  keys.forEach((k) => { total[label(k)] = (total[label(k)] || 0) + 1; });
+  const media = Object.keys(d.types).filter((k) => d.types[k] === '媒体社');
+  const text = '件数: ' + JSON.stringify(total) + '\n媒体社: ' + media.join(' / ') + '\n区分\t日報件数\t案件数\t顧客\t根拠\n' +
+    keys.map((k) => [label(k), count[k] || 0, (d.projects[k] || []).length, k, d.stages[k].reason].join('\t')).join('\n');
   const root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
   const old = findLive_(root.getFilesByName('顧客区分チェック.txt'));
   if (old) old.setContent(text); else root.createFile('顧客区分チェック.txt', text, MimeType.PLAIN_TEXT);

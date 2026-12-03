@@ -86,6 +86,7 @@
   .tag.st-ex { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
   .tag.st-new { background: #fff4e5; color: #9a5b00; font-weight: 600; }
   .tag.st-pro { background: #f3eefc; color: #8250df; }
+  .tag.unconf { background: transparent; border: 1px dashed currentColor; font-weight: 400; }
   .stat .sv .tag { font-size: 15px; }
   .tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
   .ctable { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -238,12 +239,17 @@
   var SECTIONS = ['外勤・商談', '進行・事務', '共有・相談', '明日の予定'];
   var KMODES = [['list', '顧客一覧'], ['client', '顧客カルテ'], ['search', '本文検索'], ['trend', '動向']];
   function typeOf(key) { return (N.types && N.types[key]) || '要確認'; }
-  function shown(key) { var t = typeOf(key); return K.all || (t !== '社内・その他' && t !== '取引先'); }
+  function shown(key) { var t = typeOf(key); return K.all || (t !== '社内・その他' && t !== '取引先' && t !== '媒体社'); }
   // 顧客区分（既存顧客・新規顧客・見込み客）。取引先・社内などは種別のまま
   function stageOf(key) { return (N.stages && N.stages[key] && N.stages[key].stage) || typeOf(key); }
   var STAGE_CLASS = { '既存顧客': 'st-ex', '新規顧客': 'st-new', '見込み客': 'st-pro' };
-  function stageTag(st) { return '<span class="tag ' + (STAGE_CLASS[st] || 'oldv') + '">' + esc(st) + '</span>'; }
-  function typeTag(key) { return ' ' + stageTag(stageOf(key)); }
+  // 顧客台帳で確定していない区分は「候補」（点線・？付き）
+  function stageFixed(key) { var s = N.stages && N.stages[key]; return !s || s.fixed !== false; }
+  function stageTag(st, fixed) {
+    return '<span class="tag ' + (STAGE_CLASS[st] || 'oldv') + (fixed === false ? ' unconf" title="未確認（自動の候補）。顧客台帳で確定してください' : '') + '">' +
+      esc(st) + (fixed === false ? '？' : '') + '</span>';
+  }
+  function typeTag(key) { return ' ' + stageTag(stageOf(key), stageFixed(key)); }
   function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   function daysAgo(s, today) { return Math.round((Date.parse(today) - Date.parse(s)) / 864e5); }
   function entryHtml(e, words, withClient) {
@@ -319,7 +325,7 @@
     var today = ymd(new Date());
     var clients = {};
     var add = function (key) {
-      return clients[key] || (clients[key] = { key: key, type: typeOf(key), stage: stageOf(key), count: 0, projects: [], last: '', lastContact: '',
+      return clients[key] || (clients[key] = { key: key, type: typeOf(key), stage: stageOf(key), fixed: stageFixed(key), count: 0, projects: [], last: '', lastContact: '',
         people: {}, names: [], active: 0, activeAmt: 0, doneAmt: 0, next: null });
     };
     var addPerson = function (c, name) {
@@ -368,7 +374,7 @@
   function renderNippoList(people) {
     var clients = buildClients();
     var list = Object.keys(clients).map(function (k) { return clients[k]; }).filter(function (c) {
-      if (K.type && c.stage !== K.type) return false;
+      if (K.type === '未確認') { if (c.fixed) return false; } else if (K.type && c.stage !== K.type) return false;
       if (K.stale && c.days <= 60) return false;
       return match(K.q, [c.key].concat(c.names));
     });
@@ -378,7 +384,7 @@
       if (col === 'active') { x = a.activeAmt + a.active * 1e12; y = b.activeAmt + b.active * 1e12; }
       return (x < y ? -1 : x > y ? 1 : 0) * dir || (a.last < b.last ? 1 : -1);
     });
-    var types = ['既存顧客', '新規顧客', '見込み客', '要確認'].concat(K.all ? ['取引先', '社内・その他'] : []);
+    var types = ['既存顧客', '新規顧客', '見込み客', '未確認', '要確認'].concat(K.all ? ['媒体社', '取引先', '社内・その他'] : []);
     var html = '<div class="bar"><input type="search" id="kq" placeholder="顧客名で探す（例：福山大学、尾道）" value="' + esc(K.q) + '">' +
       '<select id="ktype"><option value="">全区分</option>' + types.map(function (t) {
         return '<option' + (K.type === t ? ' selected' : '') + '>' + t + '</option>';
@@ -386,15 +392,16 @@
       '<label class="check"><input type="checkbox" id="kstale"' + (K.stale ? ' checked' : '') + '>60日以上接触なし</label>' +
       '<label class="check"><input type="checkbox" id="kall"' + (K.all ? ' checked' : '') + '>顧客以外も表示</label></div>';
     if (!list.length) return html + '<div class="empty">該当する顧客はありません。</div>';
-    var sumActive = 0, sumDone = 0, byStage = {};
-    list.forEach(function (c) { sumActive += c.activeAmt; sumDone += c.doneAmt; byStage[c.stage] = (byStage[c.stage] || 0) + 1; });
-    html += '<div class="note" style="margin:0 0 8px">' + list.length + '社（' + Object.keys(byStage).map(function (k) { return k + ' ' + byStage[k]; }).join('・') + '）・進行中の案件 ' + yen(sumActive) + '・今期の売上 ' + yen(sumDone) +
-      '（金額は案件管理の売値・税抜。行を押すとカルテを開きます）</div>' +
+    var sumActive = 0, sumDone = 0, byStage = {}, unconf = 0;
+    list.forEach(function (c) { sumActive += c.activeAmt; sumDone += c.doneAmt; byStage[c.stage] = (byStage[c.stage] || 0) + 1; if (!c.fixed) unconf++; });
+    html += '<div class="note" style="margin:0 0 8px">' + list.length + '社（' + Object.keys(byStage).map(function (k) { return k + ' ' + byStage[k]; }).join('・') + (unconf ? '、うち未確認 ' + unconf : '') + '）・進行中の案件 ' + yen(sumActive) + '・今期の売上 ' + yen(sumDone) +
+      '（金額は案件管理の売値・税抜。行を押すとカルテを開きます。区分の「？」は自動の候補で、' +
+      (N.ledgerUrl ? '<a href="' + esc(N.ledgerUrl) + '" target="_blank">顧客台帳</a>' : '顧客台帳') + 'で確定すると外れます）</div>' +
       '<div class="tablewrap"><table class="ctable"><thead><tr>' + LIST_COLS.map(function (c) {
         return '<th data-ksort="' + c[0] + '"' + (col === c[0] ? ' class="on"' : '') + '>' + c[1] + (col === c[0] ? (dir < 0 ? ' ▼' : ' ▲') : '') + '</th>';
       }).join('') + '</tr></thead><tbody>' + list.slice(0, 500).map(function (c) {
         return '<tr data-client="' + esc(c.key) + '"><td class="nm">' + esc(c.key) + '</td>' +
-          '<td>' + stageTag(c.stage) + '</td>' +
+          '<td>' + stageTag(c.stage, c.fixed) + '</td>' +
           '<td>' + esc(c.main) + '</td>' +
           '<td' + (c.days > 60 ? ' class="stale"' : '') + '>' + esc(c.last) + '<div class="sub2">' + (c.days < 9999 ? c.days + '日前' : '') + '</div></td>' +
           '<td>' + (c.active ? c.active + '件<div class="sub2">' + yen(c.activeAmt) + '</div>' : '') + '</td>' +
@@ -414,7 +421,8 @@
     var done = c.projects.filter(function (p) { return pState(p) === 'done'; }).length;
     var st = N.stages && N.stages[c.key];
     return '<div class="stats">' +
-      card('区分', stageTag(c.stage), st ? '<span class="clip2" title="' + esc(st.reason) + '">' + esc(st.reason) + '</span>' : '') +
+      card('区分', stageTag(c.stage, c.fixed), (st ? '<span class="clip2" title="' + esc(st.reason) + '">' + esc(st.reason) + '</span>' : '') +
+        (N.ledgerUrl && !c.fixed ? '<div><a href="' + esc(N.ledgerUrl) + '" target="_blank">顧客台帳で確定する</a></div>' : '')) +
       card('今期の売上', c.doneAmt ? yen(c.doneAmt) : '—', '完了 ' + done + '件' + (lost ? '・失注/中止 ' + lost + '件' : '')) +
       card('進行中の案件', c.active ? c.active + '件' : 'なし', c.active ? yen(c.activeAmt) : '') +
       card('最終接触', c.last ? esc(c.last) : '—', c.last ? '<span' + (c.days > 60 ? ' class="stale"' : '') + '>' + c.days + '日前</span>' + (c.lastContact ? '・日報 ' + esc(c.lastContact) : '') : '') +
