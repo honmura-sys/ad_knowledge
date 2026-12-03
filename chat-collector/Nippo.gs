@@ -18,6 +18,16 @@ const NIPPO_SECTIONS = ['外勤・商談', '進行・事務', '共有・相談',
 const NIPPO_ALIAS_HEADER = ['顧客キー（自動）', 'まとめる名前（手で入力）', '種別（自動）', '種別（手で直す）'];
 const NIPPO_ALIAS_NOTE = '「まとめる名前」に入れると表記ゆれをまとめて表示します。「種別（手で直す）」に「顧客」「見込み客」「取引先」「社内・その他」を入れると自動判定より優先します。空欄ならそのまま。';
 const CLIENT_TYPES = ['顧客', '見込み客', '要確認', '取引先', '社内・その他'];
+// 顧客区分（取引の有無と始まった時期）
+const STAGES = ['既存顧客', '新規顧客', '見込み客'];
+// 日報で「取引があった」とみなす言葉
+const DEAL_WORDS = /(受注|成約|契約(締結|成立|完了|更新|継続|いただ|を?いただ)|ご契約|申込(書)?.{0,8}(受領|いただ|回収|頂)|発注(を)?(いただ|頂|受け)|正式(に)?(依頼|発注|決定|受注)|納品(完了|済|しました|した|予定)?|校了|入金|請求書(発行|送付|提出)|継続(決定|確定|受注|いただ|頂|掲出)|更新(決定|確定)|掲出(開始|中))/;
+// 同じ行にあれば取引とはみなさない言葉
+const NO_DEAL_WORDS = /(失注|見送|不採用|断られ|ムリ|無理|保留|検討中|できず|ならず|難しい|未定|かどうか|予定なし)/;
+// 日報で「新規の取引」とみなす言葉
+const NEW_DEAL_WORDS = /(新規(受注|契約|成約|取引|獲得|顧客|案件獲得)|初(受注|取引|契約|発注|案件)|初めての(ご)?(依頼|発注|取引|ご依頼))/;
+// 取引の始まりがこの日数以内なら「新規顧客」
+const NEW_CLIENT_DAYS = 365;
 
 /** 手で実行する用：日報を回収する（時間切れなら、もう一度実行すると続きから） */
 function collectNippo() {
@@ -483,7 +493,7 @@ function getProjects_(master) {
       const c = {
         id: col('案件ID'), date: col('日付'), sales: col('担当営業'), client: col('顧客名'), contact: col('担当者'),
         title: col('件名'), status: col('ステータス'), item: col('商品・品名'), qty: col('数量'), unit: col('単位'),
-        price: col('金額（売値）'), supplier: col('仕入先'), designer: col('デザイン製作者'), month: col('売上予定月'),
+        price: col('金額（売値）'), supplier: col('仕入先'), designer: col('デザイン製作者'), month: col('売上予定月'), kubun: col('区分'), newDeal: col('新規取引'),
         delivered: col('納品日'), done: col('完了日時'),
       };
       const get = (r, i) => (i >= 0 ? String(r[i] || '').trim() : '');
@@ -497,7 +507,7 @@ function getProjects_(master) {
           p = byId[id] = {
             id: id, date: get(r, c.date).replace(/\//g, '-'), sales: get(r, c.sales), client: client, contact: get(r, c.contact),
             title: get(r, c.title), status: get(r, c.status), items: [], amount: 0, suppliers: [], designers: [],
-            month: get(r, c.month), delivered: get(r, c.delivered).replace(/\//g, '-'), done: get(r, c.done).slice(0, 10).replace(/\//g, '-'),
+            month: get(r, c.month), kubun: get(r, c.kubun), newDeal: get(r, c.newDeal), delivered: get(r, c.delivered).replace(/\//g, '-'), done: get(r, c.done).slice(0, 10).replace(/\//g, '-'),
           };
           const key = canonKey_(clientKey_(client), master);
           (out[key] = out[key] || []).push(p);
@@ -548,7 +558,7 @@ function refreshAliasSheet_(ss, keys) {
     sheet.setColumnWidth(4, 140);
     sheet.setFrozenRows(1);
   }
-  const rule = SpreadsheetApp.newDataValidation().requireValueInList(['顧客', '見込み客', '取引先', '社内・その他'], true)
+  const rule = SpreadsheetApp.newDataValidation().requireValueInList(['既存顧客', '新規顧客', '見込み客', '顧客', '取引先', '社内・その他'], true)
     .setAllowInvalid(true).build();
   sheet.getRange('D2:D').setDataValidation(rule);
   const old = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues() : [];
@@ -558,16 +568,23 @@ function refreshAliasSheet_(ss, keys) {
   rows.forEach((r) => { listed[r[0]] = true; });
   Object.keys(keys).filter((k) => !listed[k]).sort().forEach((k) => rows.push([k, '', '', '']));
 
-  const alias = {}, types = {};
+  const alias = {}, types = {}, stageFix = {};
   const master = getMasterList_();
   rows.forEach((r) => {
     r[2] = classifyClient_(r[0], master);
     if (r[1]) alias[String(r[0])] = String(r[1]);
-    types[String(r[0])] = CLIENT_TYPES.indexOf(String(r[3])) >= 0 ? String(r[3]) : r[2];
+    const d = String(r[3]);
+    if (STAGES.indexOf(d) >= 0) {
+      // 「既存顧客」「新規顧客」「見込み客」は顧客区分も手で決める
+      stageFix[String(r[0])] = d;
+      types[String(r[0])] = d === '見込み客' ? '見込み客' : '顧客';
+    } else {
+      types[String(r[0])] = CLIENT_TYPES.indexOf(d) >= 0 ? d : r[2];
+    }
   });
   if (old.length > rows.length) sheet.getRange(2 + rows.length, 1, old.length - rows.length, 4).clearContent();
   if (rows.length) sheet.getRange(2, 1, rows.length, 4).setValues(rows);
-  return { alias: alias, types: types, sheet: sheet };
+  return { alias: alias, types: types, stageFix: stageFix, sheet: sheet };
 }
 
 /**
@@ -615,6 +632,59 @@ function exportClientKeys() {
   Logger.log('顧客判定チェック.txt を書き出しました: %s', JSON.stringify(total));
 }
 
+/**
+ * 顧客区分を決める：取引の記録（日報の「受注・納品・契約…」、案件管理の完了・受注案件）があれば顧客、なければ見込み客。
+ * 顧客のうち、取引の始まりが NEW_CLIENT_DAYS 日以内（または案件管理・日報で「新規」とある）なら新規顧客、それ以外は既存顧客。
+ * 日報の記録が始まってすぐ（60日以内）から出てくる顧客は、それより前からの付き合いとみなして既存顧客にする。
+ * 戻り値: { 顧客名: { stage, reason } }
+ */
+function judgeStages_(entries, projects, types, stageFix) {
+  const today = Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd');
+  const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+  let dataStart = '';
+  entries.forEach((e) => { if (e[0] && (!dataStart || e[0] < dataStart)) dataStart = e[0]; });
+  const info = {};
+  const get = (k) => info[k] || (info[k] = { first: '', deal: '', dealText: '', newHint: '' });
+  entries.forEach((e) => {
+    const s = get(e[3]);
+    if (!s.first || e[0] < s.first) s.first = e[0];
+    if (e[2] === '明日の予定') return;
+    const text = e[6];
+    if (DEAL_WORDS.test(text) && !NO_DEAL_WORDS.test(text) && (!s.deal || e[0] < s.deal)) {
+      s.deal = e[0]; s.dealText = '日報 ' + e[0] + '（' + e[1] + '）「' + text.slice(0, 40) + '」';
+    }
+    if (NEW_DEAL_WORDS.test(text) && !s.newHint) s.newHint = '日報 ' + e[0] + '「' + text.slice(0, 40) + '」';
+  });
+  Object.keys(projects).forEach((k) => {
+    const s = get(k);
+    projects[k].forEach((p) => {
+      if (p.date && (!s.first || p.date < s.first)) s.first = p.date;
+      const lost = /失注|中止|キャンセル|不採用/.test(p.status);
+      const won = !lost && !/見積|提案|検討/.test(p.status);
+      if (won && p.date && (!s.deal || p.date < s.deal)) { s.deal = p.date; s.dealText = '案件 ' + p.date + '「' + (p.title || p.items[0] || '') + '」' + p.status; }
+      if (won && (/新/.test(p.newDeal) || /^新/.test(p.newDeal)) && !s.newHint) s.newHint = '案件管理の新規取引「' + (p.title || '') + '」';
+    });
+  });
+  const out = {};
+  Object.keys(types).forEach((k) => {
+    const t = types[k];
+    if (stageFix[k]) { out[k] = { stage: stageFix[k], reason: '名寄せシートで指定' }; return; }
+    if (t === '取引先' || t === '社内・その他') return;
+    const s = info[k] || get(k);
+    if (!s.deal) {
+      out[k] = { stage: '見込み客', reason: '取引の記録（受注・納品・契約など）が見つからない' + (s.first ? '・初出 ' + s.first : '') };
+      return;
+    }
+    const lateStart = s.first && dataStart && days(dataStart, s.first) > 60;
+    if (s.newHint || (lateStart && days(s.first, today) <= NEW_CLIENT_DAYS)) {
+      out[k] = { stage: '新規顧客', reason: (s.newHint || '初出 ' + s.first + '（' + days(s.first, today) + '日前）') + '・取引 ' + s.dealText };
+    } else {
+      out[k] = { stage: '既存顧客', reason: '取引 ' + s.dealText + (lateStart ? '・初出 ' + s.first : '・日報の記録開始時から登場') };
+    }
+  });
+  return out;
+}
+
 /** ポータル用：顧客カルテのデータ */
 function getNippoData() {
   const sheet = getNippoLog_();
@@ -642,13 +712,6 @@ function getNippoData() {
     const date = r[0] instanceof Date ? Utilities.formatDate(r[0], CONFIG.TZ, 'yyyy-MM-dd') : String(r[0]);
     entries.push([date, String(r[1]), String(r[2]), key, String(r[3]), String(r[5]), String(r[6]).slice(0, 600)]);
   });
-  // アタックリストの状況（まとめる名前にそろえる）
-  const attackRaw = getAttackList_(master);
-  const attack = {};
-  Object.keys(attackRaw).forEach((k) => {
-    const key = info.alias[k] || k;
-    attack[key] = (attack[key] || []).concat(attackRaw[k]);
-  });
   // 案件管理の案件（まとめる名前にそろえる）。日報に出てこない顧客は種別を判定して足す
   const projRaw = getProjects_(master);
   const projects = {};
@@ -657,8 +720,37 @@ function getNippoData() {
     projects[key] = (projects[key] || []).concat(projRaw[k]);
     if (!types[key]) types[key] = info.types[k] || classifyClient_(k, master);
   });
+  const stageFix = {};
+  Object.keys(info.stageFix).forEach((k) => { stageFix[info.alias[k] || k] = info.stageFix[k]; });
+  const stages = judgeStages_(entries, projects, types, stageFix);
+
+  // アタックリストの状況（まとめる名前にそろえる）
+  const attackRaw = getAttackList_(master);
+  const attack = {};
+  Object.keys(attackRaw).forEach((k) => {
+    const key = info.alias[k] || k;
+    attack[key] = (attack[key] || []).concat(attackRaw[k]);
+  });
   return {
-    entries: entries, types: types, attack: attack, projects: projects, url: ss.getUrl(),
+    entries: entries, types: types, stages: stages, attack: attack, projects: projects, url: ss.getUrl(),
     projectUrl: 'https://docs.google.com/spreadsheets/d/' + PROJECT_SOURCE.ss + '/edit#gid=' + PROJECT_SOURCE.gid,
   };
+}
+
+/** 確認用：顧客区分（既存顧客・新規顧客・見込み客）と根拠を「顧客区分チェック.txt」に書き出す */
+function exportStages() {
+  CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST', 'PROJECTS']);
+  const d = getNippoData();
+  const count = {};
+  d.entries.forEach((e) => { count[e[3]] = (count[e[3]] || 0) + 1; });
+  const keys = Object.keys(d.stages).sort((a, b) =>
+    STAGES.indexOf(d.stages[a].stage) - STAGES.indexOf(d.stages[b].stage) || (count[b] || 0) - (count[a] || 0));
+  const total = {};
+  keys.forEach((k) => { total[d.stages[k].stage] = (total[d.stages[k].stage] || 0) + 1; });
+  const text = '件数: ' + JSON.stringify(total) + '\n区分\t日報件数\t案件数\t顧客\t根拠\n' +
+    keys.map((k) => [d.stages[k].stage, count[k] || 0, (d.projects[k] || []).length, k, d.stages[k].reason].join('\t')).join('\n');
+  const root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+  const old = findLive_(root.getFilesByName('顧客区分チェック.txt'));
+  if (old) old.setContent(text); else root.createFile('顧客区分チェック.txt', text, MimeType.PLAIN_TEXT);
+  Logger.log('顧客区分チェック.txt を書き出しました: %s', JSON.stringify(total));
 }
