@@ -293,26 +293,105 @@ function getMasterList_() {
   return list;
 }
 
+// 名簿の名前に続いていたら、その名前の日報とみなす言葉（例：「扶桑物流への再アプローチ」→ 扶桑物流）
+const AFTER_NAME = /^(の|への|へ|に|と|・|、|,|\/|提案|案件|見積|施工|申請|継続|件|DS|電柱|看板|ポロシャツ|封筒|診察券|チラシ|ポスティング|媒体|清掃|折込|納品|引取|引き取り|来社|交渉|対応|中止|進行|完了)/;
+// 役所・学校などは、仕入先の名簿に同じ名前があっても取引先にしない（市に許可料を払う、など）
+const PUBLIC_BODY = /(市|町|村|県|役所|課|局|委員会|協議会|学校|小学|中学|高校|大学|PTA|教育)/;
+
+/**
+ * 日報の顧客キーを、まとめやすい形にそろえる。
+ *   「扶桑物流様への再アプローチ」→「扶桑物流」、「西福山病院(事務長」→「西福山病院」
+ */
+function canonKey_(key, master) {
+  let k = String(key).normalize('NFKC').replace(/[​-‍﻿•]/g, '').trim();
+  k = k.replace(/^(.{2,}?)様.*$/, '$1');        // 「〇〇様〜」は〇〇まで
+  k = k.replace(/^(.{2,}?)[(（].*$/, '$1');      // 括弧から後ろを外す
+  k = k.replace(/(様案件|案件|様)$/, '').trim();
+  if (master && master.length) {
+    // 名簿の名前で始まり、そのあとに「の」「への」「案件」などが続くなら、名簿の名前にそろえる
+    let best = '';
+    master.forEach((m) => {
+      if (m.key.length >= 2 && m.key.length > best.length && k.length > m.key.length &&
+        k.indexOf(m.key) === 0 && AFTER_NAME.test(k.slice(m.key.length))) best = m.key;
+    });
+    if (best) k = best;
+  }
+  return k;
+}
+
 /** 名簿に載っていればその種別（MASTER_PRIORITY の順で優先）、なければ空文字 */
 function lookupMaster_(key, list) {
   const k = String(key).normalize('NFKC').replace(/\s+/g, '');
   if (k.length < 2) return '';
   let found = '';
   list.forEach((m) => {
-    const hit = m.key === key || m.full === k ||
-      (k.length >= 3 && m.full.indexOf(k) >= 0) || (m.key.length >= 3 && k.indexOf(m.key) >= 0);
-    if (hit && (!found || MASTER_PRIORITY.indexOf(m.type) < MASTER_PRIORITY.indexOf(found))) found = m.type;
+    const exact = m.key === key || m.key === k || m.full === k;
+    // 部分一致は、短すぎる名前（「尾道市」など）で誤判定しないよう4文字以上に限る
+    const partial = (k.length >= 4 && m.full.indexOf(k) >= 0) || (m.key.length >= 4 && k.indexOf(m.key) === 0);
+    if (!exact && !partial) return;
+    if (m.type === '取引先' && PUBLIC_BODY.test(k)) return;
+    if (!found || MASTER_PRIORITY.indexOf(m.type) < MASTER_PRIORITY.indexOf(found)) found = m.type;
   });
   return found;
 }
+
+// 名簿にない名前を、会社・団体として実在するかで判定したもの（Claude が判定、2026-12）
+const KNOWN_TYPES = {
+  顧客: [
+    'カーサザン', '満点市場', 'カラオケおあしす', '岩城島診療所', 'リンクス', 'アースデイ・システム', 'アースデイシステム', 'ポエック',
+    'せとうちエステート', 'アイプラネット', 'あいみんペットメモリアル', 'あいみん', '広報おのみち', 'ニヤクウエスト', '東京海上日動火災保険',
+    '東京海上日動', '平喜酒造', '神露酒造', '餅之助', 'スリール', 'リョービ', '備後茶量', 'トウショク', '日本運搬機械', '誠和', '野村鍍金',
+    'あぶと観光汽船', 'うみとうみ', 'うみとうみへ', '新倉敷メディカルスクエア', '倉敷メディカルスクエア', 'カープランニング', 'カープランニング広島',
+    'ジャパンマリンユナイテッド', 'JMU因島', 'ホリデー車検', '尾道ゴルフ観光', '福原水産', 'さすがや', 'エアポートエイジェンシー', 'エイシン',
+    'メルシー', '中央交通', '村上りゅういち', '村上', '西川組', '西日本アニマルアシスト', '高須小PTA', '高西中PTA', 'NX備通', 'つだ接骨院',
+    'アリアンスセキュリティー', 'アリアンスセキュリティ', 'セキュ', 'カルピオ', 'グローカルマーケティング', 'ケイビランド', 'ペットセレモニーあず',
+    '三藤医療器', '内海エンジニアリング', '吾割安', '尾道警備保障', 'ABCマート', 'ABC', 'CHIHARA', 'CSK', 'M\'sトライ', 'M’sトライ',
+    'M’Sトライ', 'STAYGOLD', 'はっけん', 'みはらポポロ', 'サムライコーポレーション', 'サンセイジェネリック', 'タッケン', 'トリミングカーTreat',
+    'ドッグサロンTreat', 'Treat', 'ナティーク城山', 'ミネ技術', '三和製作', '冨士スタジオ', '太平交通', '居酒屋くら田', '島宿NEST',
+    '広島空港', '瀬戸田青年部', '尾道しまなみ青年部', '百島診療所', '佐木島診療所', '穴吹カレッジ福山', '赤兎馬', 'AKATOBI',
+    '銀座レモンフェア', '香りと甘みのフェスティバル', '狩猟フォーラム', 'BONDCYCLEみはら', 'HOPE', 'JFE', 'JTiC', 'SUIGUN',
+    'TOPS吉津校', 'atama+三原', 'metoo', 'かも川手延べ素麺', 'すくらんぶる', 'ぽかぽかホーム', 'ゆうゆう今津', 'りあん', 'アンリミテッド',
+    'アールヘアワークス', 'エイジュン', 'エスプリ', 'カムラック', 'カーブス', 'ケンハウス', 'ゲストハウスがみがみ', 'コインランドリー拓',
+    'サービスネット広島', 'スズキ瀬戸内', 'スタートプロダクション', 'ツネイシLR', 'デ・クシナ', 'トーイン', 'フェザンレーヴ',
+    'マッサージ治療院みつばち', 'マツダスタジアム', 'ミウラ', 'モトヒロ', 'ヤッサ饅頭', 'ライフサポートピース', 'リアース', 'リガレックス',
+    'リビンズ藤井', 'リフォームたすかる', 'レストランnaif', 'ロックサービス・ライム', 'ワタナベ楽器', 'ヴィクトワール広島', '三好鉄工',
+    '三菱トレーディング', '上島町特別養護老人ホーム海光園', '上島町が運営する特別養護老人ホーム', '中国精油', '中華料理ふぅしんるー',
+    'ふぅしんるー', 'ふうしんるぅ', '備後創業', '大黒興産', '尾道観光連盟', '山陽マシン', '平成リフォーム', '廣幸', '接骨院極', '教文ゼミナール',
+    '河野温泉', '相続遺言サポートかえで', '鹿島朝日福山キャンパス', '鉄板焼伊万里', '伊万里', 'クリーンアップサービス', 'オキ', '地主・藤井',
+    '石井院', 'おふくろの店', 'ロイヤル', 'ケイビランド', 'ひろくま缶', '中林整形外科', 'みゆきレター', '中小企業家同友会事務局', '広報おのみち4月号', '伊万里・意匠変更', '瀬戸田カーニバルチラシの進行完結', '合同代行',
+  ],
+  取引先: [
+    '読宣WEST', '読宣West', '読宣', '近宣', 'POPプロダクツ', 'P.O.Pプロダクツ', '広島テレビ', 'JRコミュニケーションズ', 'Jコミ', 'Jコミ/井原',
+    'Jコミ本社', '中国新聞アド', '三和綜合印刷', '関西仮設', '藤井塗装', '表示灯', '交通新聞社', 'ティーエーシー', 'ティーエイシー', 'プリステ',
+  ],
+  '社内・その他': [
+    'JR関係', 'JR媒体', 'JR関連', '尾道駅平額', '看板', 'マグネットシート', 'キャラ', '定期訪問', '自社システム開発', '挨拶回り', '顔つなぎ訪問',
+    'システム改修', 'ポロシャツ', '営業書類', '営業詳細の引継ぎ', '総務', 'テーブルクロス', 'パンフレット', 'ベンチ広告', '会社携帯', 'インフラ',
+    '屋外広告物点検', '引き継ぎ準備', '挨拶訪問', '納品', '自社システム改修', '診察券納品', 'Re', 'TS', '対象', '代案', '仮押さえ', '経緯', '追記',
+    '訪問先', '懸念点', '次回予告', 'ヒアリング', '野立看板', '電照看板', '上塗りのみ', '上塗り+文字入れ', '中華料理', 'エステティックサロン',
+    'ビジネスホテル', 'クッキー缶', '夜用メニュー5枚', 'LP制作', '応援広告LP', '検診DM', '検診リーフレット', 'バス停ベンチ', '石井表記', '自社システム',
+    'ハート', '商店街', '市役所', '尾道市内', '尾道市関連', '府中市内', '福山駅北口エリア', '松永・赤坂エリア', '松永駅周辺', 'デザイン制作費の市場感',
+    'PDF閲覧の効率化', '今後の布石', '保険提出用写真の手配依頼', '営業アプローチリスト', '営業ツール導入・説明', '営業ノウハウの伝達', '担当変更案',
+    '明朝の直行施工立会い', '現状ヒアリング', '確実な受注・校了の獲得', '窓口変更に伴う営業見極め', '費用感提示', '足場幕制作の代替アプローチ',
+    '連休明けからの重点進行', '会議・委員会', '運用フロー確定', '選管ルールの把握', '銀座店LP',
+  ],
+};
+const KNOWN_TYPE_OF = {};
+Object.keys(KNOWN_TYPES).forEach((t) => KNOWN_TYPES[t].forEach((n) => { KNOWN_TYPE_OF[n.normalize('NFKC')] = t; }));
+
+// 自社の媒体・作業の言葉（社名の言葉が入っていなければ社内・その他）
+const MEDIA_OR_TASK = /(駅|DS|看板|時刻表|ナビタ|媒体|ポスター|掲示板|平額|電照|納品|挨拶|訪問|引継|引き継|システム|提案|交渉|継続|準備|成果|懸念|リスク|戦略|方針|判断|追客|折衝|調整|集金|打合|打ち合|レクチャー|同行|指導|MTG|・・・|…|\?|？)/;
 
 /** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '取引先' | '社内・その他' | '要確認' */
 function classifyClient_(key, master) {
   const k = String(key).normalize('NFKC').trim();
   if (!k || k.length <= 1) return '社内・その他';
+  if (KNOWN_TYPE_OF[k]) return KNOWN_TYPE_OF[k];
   const m = master ? lookupMaster_(k, master) : '';
   if (m) return m;
-  if (NOT_CLIENT_PATTERN.test(k) && !/(株式会社|病院|医院|クリニック|大学|学校|協会|組合|事務所|[店屋亭]$)/.test(k)) return '社内・その他';
+  const strongName = /(株式会社|病院|医院|クリニック|大学|学校|協会|組合|事務所|委員会|市役所|役場|課$|[店屋亭]$)/.test(k);
+  if (NOT_CLIENT_PATTERN.test(k) && !strongName) return '社内・その他';
+  if (MEDIA_OR_TASK.test(k) && !strongName) return '社内・その他';
   if (CLIENT_PATTERN.test(k)) return '顧客';
   if (k.length > 20 || /[。、を]/.test(k)) return '社内・その他';
   return '要確認';
@@ -336,7 +415,9 @@ function refreshAliasSheet_(ss, keys) {
   const rule = SpreadsheetApp.newDataValidation().requireValueInList(['顧客', '見込み客', '取引先', '社内・その他'], true)
     .setAllowInvalid(true).build();
   sheet.getRange('D2:D').setDataValidation(rule);
-  const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues() : [];
+  const old = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues() : [];
+  // 今の日報にない古いキーの行は、手で何か入れてある場合だけ残す
+  const rows = old.filter((r) => keys[r[0]] || r[1] || r[3]);
   const listed = {};
   rows.forEach((r) => { listed[r[0]] = true; });
   Object.keys(keys).filter((k) => !listed[k]).sort().forEach((k) => rows.push([k, '', '', '']));
@@ -348,6 +429,7 @@ function refreshAliasSheet_(ss, keys) {
     if (r[1]) alias[String(r[0])] = String(r[1]);
     types[String(r[0])] = CLIENT_TYPES.indexOf(String(r[3])) >= 0 ? String(r[3]) : r[2];
   });
+  if (old.length > rows.length) sheet.getRange(2 + rows.length, 1, old.length - rows.length, 4).clearContent();
   if (rows.length) sheet.getRange(2, 1, rows.length, 4).setValues(rows);
   return { alias: alias, types: types, sheet: sheet };
 }
@@ -360,9 +442,14 @@ function exportClientKeys() {
   CacheService.getScriptCache().remove('MASTER_LIST'); // 名簿を読み直す
   const sheet = getNippoLog_();
   const counts = {};
+  const canon = {};
+  const master = getMasterList_();
   if (sheet.getLastRow() > 1) {
     sheet.getRange(2, 5, sheet.getLastRow() - 1, 1).getValues().forEach((r) => {
-      if (r[0]) counts[r[0]] = (counts[r[0]] || 0) + 1;
+      if (!r[0]) return;
+      if (!(r[0] in canon)) canon[r[0]] = canonKey_(r[0], master);
+      const k = canon[r[0]];
+      if (k) counts[k] = (counts[k] || 0) + 1;
     });
   }
   const info = refreshAliasSheet_(sheet.getParent(), counts);
@@ -397,17 +484,24 @@ function getNippoData() {
   const sheet = getNippoLog_();
   const ss = sheet.getParent();
   const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 7).getValues() : [];
+  const master = getMasterList_();
+  const canon = {};
   const keys = {};
-  rows.forEach((r) => { if (r[4]) keys[r[4]] = true; });
+  rows.forEach((r) => {
+    if (!r[4]) return;
+    if (!(r[4] in canon)) canon[r[4]] = canonKey_(r[4], master);
+    if (canon[r[4]]) keys[canon[r[4]]] = true;
+  });
   const info = refreshAliasSheet_(ss, keys);
 
   const entries = [];
   const types = {};
   rows.forEach((r) => {
-    if (!r[4]) return; // 顧客名のない行はカルテに出さない
-    const key = info.alias[r[4]] || String(r[4]);
+    if (!r[4] || !canon[r[4]]) return; // 顧客名のない行はカルテに出さない
+    const c = canon[r[4]];
+    const key = info.alias[c] || info.alias[r[4]] || c;
     // まとめた先の種別は、まとめる前のどれかが「顧客」ならその種別を優先
-    const t = info.types[r[4]] || '要確認';
+    const t = info.types[c] || '要確認';
     if (!types[key] || CLIENT_TYPES.indexOf(t) < CLIENT_TYPES.indexOf(types[key])) types[key] = t;
     const date = r[0] instanceof Date ? Utilities.formatDate(r[0], CONFIG.TZ, 'yyyy-MM-dd') : String(r[0]);
     entries.push([date, String(r[1]), String(r[2]), key, String(r[3]), String(r[5]), String(r[6]).slice(0, 600)]);
