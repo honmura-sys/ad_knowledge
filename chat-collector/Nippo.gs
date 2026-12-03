@@ -461,6 +461,63 @@ function getAttackList_(master) {
   return out;
 }
 
+// 案件管理（★案件管理）。顧客カルテに「案件・制作」として表示する
+const PROJECT_SOURCE = { ss: '1Sb7R0Ms2FCnUA9nVQj13mUzW4DwPlIdTnEmiok7120E', gid: 0 };
+
+/**
+ * 案件管理の明細行を案件IDごとにまとめ、そろえた顧客キーごとに返す（1時間キャッシュ）。
+ * 原価・粗利はポータルに出さない。
+ */
+function getProjects_(master) {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('PROJECTS');
+  if (hit) return JSON.parse(hit);
+  const out = {};
+  try {
+    const sheet = openMasterSheet_(PROJECT_SOURCE, {});
+    const values = sheet ? sheet.getDataRange().getDisplayValues() : [];
+    const head = values.findIndex((r) => r.indexOf('案件ID') >= 0 && r.indexOf('顧客名') >= 0);
+    if (head >= 0) {
+      const h = values[head].map((v) => String(v).replace(/\s+/g, ''));
+      const col = (name) => h.indexOf(name);
+      const c = {
+        id: col('案件ID'), date: col('日付'), sales: col('担当営業'), client: col('顧客名'), contact: col('担当者'),
+        title: col('件名'), status: col('ステータス'), item: col('商品・品名'), qty: col('数量'), unit: col('単位'),
+        price: col('金額（売値）'), supplier: col('仕入先'), designer: col('デザイン製作者'), month: col('売上予定月'),
+        delivered: col('納品日'), done: col('完了日時'),
+      };
+      const get = (r, i) => (i >= 0 ? String(r[i] || '').trim() : '');
+      const byId = {};
+      values.slice(head + 1).forEach((r) => {
+        const client = get(r, c.client);
+        const id = get(r, c.id);
+        if (!client || !id) return;
+        let p = byId[id];
+        if (!p) {
+          p = byId[id] = {
+            id: id, date: get(r, c.date).replace(/\//g, '-'), sales: get(r, c.sales), client: client, contact: get(r, c.contact),
+            title: get(r, c.title), status: get(r, c.status), items: [], amount: 0, suppliers: [], designers: [],
+            month: get(r, c.month), delivered: get(r, c.delivered).replace(/\//g, '-'), done: get(r, c.done).slice(0, 10).replace(/\//g, '-'),
+          };
+          const key = canonKey_(clientKey_(client), master);
+          (out[key] = out[key] || []).push(p);
+        }
+        const item = get(r, c.item);
+        if (item) p.items.push(item + (get(r, c.qty) ? ' ' + get(r, c.qty) + get(r, c.unit) : ''));
+        p.amount += Number(get(r, c.price).replace(/[^\d.-]/g, '')) || 0;
+        const sup = get(r, c.supplier), des = get(r, c.designer);
+        if (sup && sup !== '社内' && p.suppliers.indexOf(sup) < 0) p.suppliers.push(sup);
+        if (des && p.designers.indexOf(des) < 0) p.designers.push(des);
+        if (!p.delivered) p.delivered = get(r, c.delivered).replace(/\//g, '-');
+      });
+    }
+  } catch (e) {
+    Logger.log('案件管理を読めませんでした: %s', e.message);
+  }
+  try { cache.put('PROJECTS', JSON.stringify(out), 60 * 60); } catch (e) { /* 大きすぎるときは毎回読む */ }
+  return out;
+}
+
 /** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '取引先' | '社内・その他' | '要確認' */
 function classifyClient_(key, master) {
   const k = String(key).normalize('NFKC').trim();
@@ -518,7 +575,7 @@ function refreshAliasSheet_(ss, keys) {
  * Claude にドライブ経由で読んでもらい、「要確認」を判定してもらうための材料。
  */
 function exportClientKeys() {
-  CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST']); // 名簿を読み直す
+  CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST', 'PROJECTS']); // 名簿を読み直す
   const sheet = getNippoLog_();
   const counts = {};
   const canon = {};
@@ -592,5 +649,16 @@ function getNippoData() {
     const key = info.alias[k] || k;
     attack[key] = (attack[key] || []).concat(attackRaw[k]);
   });
-  return { entries: entries, types: types, attack: attack, url: ss.getUrl() };
+  // 案件管理の案件（まとめる名前にそろえる）。日報に出てこない顧客は種別を判定して足す
+  const projRaw = getProjects_(master);
+  const projects = {};
+  Object.keys(projRaw).forEach((k) => {
+    const key = info.alias[k] || k;
+    projects[key] = (projects[key] || []).concat(projRaw[k]);
+    if (!types[key]) types[key] = info.types[k] || classifyClient_(k, master);
+  });
+  return {
+    entries: entries, types: types, attack: attack, projects: projects, url: ss.getUrl(),
+    projectUrl: 'https://docs.google.com/spreadsheets/d/' + PROJECT_SOURCE.ss + '/edit#gid=' + PROJECT_SOURCE.gid,
+  };
 }
