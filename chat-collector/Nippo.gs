@@ -26,6 +26,10 @@ const DEAL_WORDS = /(受注|成約|契約(締結|成立|完了|更新|継続|い
 const NO_DEAL_WORDS = /(失注|見送|不採用|断られ|ムリ|無理|保留|検討中|できず|ならず|難しい|未定|かどうか|予定なし)/;
 // 日報で「新規の取引」とみなす言葉
 const NEW_DEAL_WORDS = /(新規(受注|契約|成約|取引|獲得|顧客|案件獲得)|初(受注|取引|契約|発注|案件)|初めての(ご)?(依頼|発注|取引|ご依頼))/;
+// 継続中の契約（電柱看板・JR看板などは案件管理に載らず、日報にだけ「継続」と出てくる）。あれば既存顧客
+const CONTINUE_WORDS = /(継続|契約更新|更新(手続|契約|時期|案内|確認|の確認)|据え?置き|掲出中|契約中|次年度|年間契約)/;
+// 同じ行にあれば継続とはみなさない言葉
+const NO_CONTINUE_WORDS = /(解約|撤去|打ち?切|継続(しない|なし|されない|せず|不可|見送|ならず|は難し))/;
 // 取引の始まりがこの日数以内なら「新規顧客」
 const NEW_CLIENT_DAYS = 365;
 
@@ -644,12 +648,21 @@ function judgeStages_(entries, projects, types, stageFix) {
   let dataStart = '';
   entries.forEach((e) => { if (e[0] && (!dataStart || e[0] < dataStart)) dataStart = e[0]; });
   const info = {};
-  const get = (k) => info[k] || (info[k] = { first: '', deal: '', dealText: '', newHint: '' });
+  const get = (k) => info[k] || (info[k] = { first: '', deal: '', dealText: '', newHint: '', cont: '', contText: '' });
   entries.forEach((e) => {
     const s = get(e[3]);
     if (!s.first || e[0] < s.first) s.first = e[0];
+    // 日報での書き方（「庵谷内科様の電柱看板継続」など）も合わせて見る
+    const all = e[4] + ' ' + e[6];
+    if (CONTINUE_WORDS.test(all) && !NO_CONTINUE_WORDS.test(all) && (!s.cont || e[0] > s.cont)) {
+      s.cont = e[0]; s.contText = '日報 ' + e[0] + '（' + e[1] + '）「' + all.replace(/\s+/g, ' ').slice(0, 40) + '」';
+    }
+    // 解約・撤去の話があるなら、それまで契約していた（既存顧客）
+    if (/(解約|撤去)/.test(all) && !/(撤去作業|撤去日|設置・撤去)/.test(all) && !s.ended) {
+      s.ended = '日報 ' + e[0] + '（' + e[1] + '）「' + all.replace(/\s+/g, ' ').slice(0, 40) + '」';
+    }
     if (e[2] === '明日の予定') return;
-    const text = e[6];
+    const text = all;
     if (DEAL_WORDS.test(text) && !NO_DEAL_WORDS.test(text) && (!s.deal || e[0] < s.deal)) {
       s.deal = e[0]; s.dealText = '日報 ' + e[0] + '（' + e[1] + '）「' + text.slice(0, 40) + '」';
     }
@@ -671,8 +684,16 @@ function judgeStages_(entries, projects, types, stageFix) {
     if (stageFix[k]) { out[k] = { stage: stageFix[k], reason: '名寄せシートで指定' }; return; }
     if (t === '取引先' || t === '社内・その他') return;
     const s = info[k] || get(k);
+    if (s.cont) {
+      out[k] = { stage: '既存顧客', reason: '継続中の契約 ' + s.contText + (s.deal ? '・取引 ' + s.dealText : '') };
+      return;
+    }
+    if (!s.deal && s.ended) {
+      out[k] = { stage: '既存顧客', reason: '解約・撤去の話あり（それまで契約）' + s.ended };
+      return;
+    }
     if (!s.deal) {
-      out[k] = { stage: '見込み客', reason: '取引の記録（受注・納品・契約など）が見つからない' + (s.first ? '・初出 ' + s.first : '') };
+      out[k] = { stage: '見込み客', reason: '取引の記録（受注・納品・契約・継続など）が見つからない' + (s.first ? '・初出 ' + s.first : '') };
       return;
     }
     const lateStart = s.first && dataStart && days(dataStart, s.first) > 60;
