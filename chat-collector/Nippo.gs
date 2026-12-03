@@ -300,7 +300,9 @@ const PUBLIC_BODY = /(市|町|村|県|役所|課|局|委員会|協議会|学校|
 
 // 表記ゆれ・作業名つきの名前を、顧客名にそろえる（Claude が日報を見て作成。名寄せシートの「まとめる名前」より先に効く）
 const CANON_FIX = {
-  鉄板焼伊万里: ['鉄板焼', '伊万里', '伊万里・意匠変更'],
+  ひまわり工業: ['鉄板焼'],
+  鉄板焼伊万里: ['伊万里'],
+  尾道市農林水産課: ['農林水産課', '尾道市役所農林水産課'],
   コロナワールド: ['月曜日のコロナワールド', 'コロナワールド福山'],
   米田耳鼻咽喉科: ['米田耳登鼻咽喉科'],
   後藤鉱泉所: ['後藤後藤鉱泉所'],
@@ -401,11 +403,11 @@ const KNOWN_TYPES = {
     '三菱トレーディング', '上島町特別養護老人ホーム海光園', '上島町が運営する特別養護老人ホーム', '中国精油', '中華料理ふぅしんるー',
     'ふぅしんるー', 'ふうしんるぅ', '備後創業', '大黒興産', '尾道観光連盟', '山陽マシン', '平成リフォーム', '廣幸', '接骨院極', '教文ゼミナール',
     '河野温泉', '相続遺言サポートかえで', '鹿島朝日福山キャンパス', '鉄板焼伊万里', '伊万里', 'クリーンアップサービス', 'オキ', '地主・藤井',
-    '石井院', 'おふくろの店', 'ロイヤル', 'ケイビランド', 'ひろくま缶', '中林整形外科', 'みゆきレター', '中小企業家同友会事務局', '広報おのみち4月号', '中央交通・島ごころ', '井田司法書士・SAWADA', '尾道ええもんや', 'ひがき眼科', 'ぎおん皮膚科', 'ひらはら会', 'すみはら塾', '伊万里・意匠変更', '瀬戸田カーニバルチラシの進行完結', '合同代行',
+    '石井院', 'おふくろの店', 'ロイヤル', 'ケイビランド', 'ひろくま缶', '中林整形外科', 'みゆきレター', '中小企業家同友会事務局', '尾道市農林水産課', 'ひまわり工業', '広報おのみち4月号', '中央交通・島ごころ', '井田司法書士・SAWADA', '尾道ええもんや', 'ひがき眼科', 'ぎおん皮膚科', 'ひらはら会', 'すみはら塾', '伊万里・意匠変更', '瀬戸田カーニバルチラシの進行完結', '合同代行',
   ],
   取引先: [
     '読宣WEST', '読宣West', '読宣', '近宣', 'POPプロダクツ', 'P.O.Pプロダクツ', '広島テレビ', 'JRコミュニケーションズ', 'Jコミ', 'Jコミ/井原',
-    'Jコミ本社', '中国新聞アド', 'DDDグラフィックス', '尾道郵便局', '郵便局', '尾道市シルバー人材センター', '三和綜合印刷', '関西仮設', '藤井塗装', '表示灯', '交通新聞社', 'ティーエーシー', 'ティーエイシー', 'プリステ',
+    'Jコミ本社', '中国新聞アド', 'DDDグラフィックス', '尾道市シルバー人材センター', '三和綜合印刷', '関西仮設', '藤井塗装', '表示灯', '交通新聞社', 'ティーエーシー', 'ティーエイシー', 'プリステ',
   ],
   '社内・その他': [
     'JR関係', 'JR媒体', 'JR関連', '尾道駅平額', '看板', 'マグネットシート', 'キャラ', '定期訪問', '自社システム開発', '挨拶回り', '顔つなぎ訪問',
@@ -416,7 +418,7 @@ const KNOWN_TYPES = {
     'ハート', '商店街', '市役所', '尾道市内', '尾道市関連', '府中市内', '福山駅北口エリア', '松永・赤坂エリア', '松永駅周辺', 'デザイン制作費の市場感',
     'PDF閲覧の効率化', '今後の布石', '保険提出用写真の手配依頼', '営業アプローチリスト', '営業ツール導入・説明', '営業ノウハウの伝達', '担当変更案',
     '明朝の直行施工立会い', '現状ヒアリング', '確実な受注・校了の獲得', '窓口変更に伴う営業見極め', '費用感提示', '足場幕制作の代替アプローチ',
-    '連休明けからの重点進行', '会議・委員会', '受注・発注', '運用フロー確定', '選管ルールの把握', '銀座店LP',
+    '連休明けからの重点進行', '会議・委員会', '受注・発注', '尾道郵便局', '郵便局', '運用フロー確定', '選管ルールの把握', '銀座店LP',
   ],
 };
 const KNOWN_TYPE_OF = {};
@@ -424,6 +426,40 @@ Object.keys(KNOWN_TYPES).forEach((t) => KNOWN_TYPES[t].forEach((n) => { KNOWN_TY
 
 // 自社の媒体・作業の言葉（社名の言葉が入っていなければ社内・その他）
 const MEDIA_OR_TASK = /(駅|DS|看板|時刻表|ナビタ|媒体|ポスター|掲示板|平額|電照|納品|挨拶|訪問|引継|引き継|システム|提案|交渉|継続|準備|成果|懸念|リスク|戦略|方針|判断|追客|折衝|調整|集金|打合|打ち合|レクチャー|同行|指導|MTG|・・・|…|\?|？)/;
+
+// アタックリスト（売上実績管理表）。顧客カルテに「提案の状況」として表示する
+const ATTACK_SOURCE = { ss: '1mTO0zKQqVIBXQj6NU3Onl9XisDeh4yxd_3jbz9sLyoM', gid: 1137523268 };
+
+/** アタックリストの行を、そろえた顧客キーごとにまとめる（6時間キャッシュ） */
+function getAttackList_(master) {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('ATTACK_LIST');
+  if (hit) return JSON.parse(hit);
+  const out = {};
+  try {
+    const sheet = openMasterSheet_(ATTACK_SOURCE, {});
+    const values = sheet ? sheet.getDataRange().getDisplayValues() : [];
+    const head = values.findIndex((r) => r.indexOf('会社名') >= 0);
+    if (head >= 0) {
+      const col = (name) => values[head].indexOf(name);
+      const c = { name: col('会社名'), status: col('ステータス'), item: col('提案内容'), rank: col('確度'), note: col('現状'), cc: col('ｃｃ') };
+      const get = (r, i) => (i >= 0 ? String(r[i] || '').trim() : '');
+      values.slice(head + 1).forEach((r) => {
+        const name = get(r, c.name);
+        if (!name) return;
+        const key = canonKey_(clientKey_(name), master);
+        (out[key] = out[key] || []).push({
+          name: name, status: get(r, c.status), item: get(r, c.item), rank: get(r, c.rank),
+          note: get(r, c.note).slice(0, 200), cc: get(r, c.cc),
+        });
+      });
+    }
+  } catch (e) {
+    Logger.log('アタックリストを読めませんでした: %s', e.message);
+  }
+  try { cache.put('ATTACK_LIST', JSON.stringify(out), 6 * 60 * 60); } catch (e) { /* 大きすぎるときは毎回読む */ }
+  return out;
+}
 
 /** 顧客キーの種別を自動で判定する：'顧客' | '見込み客' | '取引先' | '社内・その他' | '要確認' */
 function classifyClient_(key, master) {
@@ -482,7 +518,7 @@ function refreshAliasSheet_(ss, keys) {
  * Claude にドライブ経由で読んでもらい、「要確認」を判定してもらうための材料。
  */
 function exportClientKeys() {
-  CacheService.getScriptCache().remove('MASTER_LIST'); // 名簿を読み直す
+  CacheService.getScriptCache().removeAll(['MASTER_LIST', 'ATTACK_LIST']); // 名簿を読み直す
   const sheet = getNippoLog_();
   const counts = {};
   const canon = {};
@@ -549,5 +585,12 @@ function getNippoData() {
     const date = r[0] instanceof Date ? Utilities.formatDate(r[0], CONFIG.TZ, 'yyyy-MM-dd') : String(r[0]);
     entries.push([date, String(r[1]), String(r[2]), key, String(r[3]), String(r[5]), String(r[6]).slice(0, 600)]);
   });
-  return { entries: entries, types: types, url: ss.getUrl() };
+  // アタックリストの状況（まとめる名前にそろえる）
+  const attackRaw = getAttackList_(master);
+  const attack = {};
+  Object.keys(attackRaw).forEach((k) => {
+    const key = info.alias[k] || k;
+    attack[key] = (attack[key] || []).concat(attackRaw[k]);
+  });
+  return { entries: entries, types: types, attack: attack, url: ss.getUrl() };
 }
