@@ -93,9 +93,16 @@ function parseNippo_(raw, created, senderName) {
   const rows = [];
   let section = '';
   let last = null;
-  lines.slice(1).forEach((line0) => {
-    const line = line0.trim();
-    if (!line) return;
+  const body = lines.slice(1).map((l) => l.trim()).filter((l) => l);
+  const BULLET = /^[・\-\*●○◆]\s*/;
+  const FIELD = /^(担当|内容|結果|日時|場所|目的|件名|備考|次回|対応|進捗)$/;
+  const newRow = (client, contact, content) => {
+    last = [date, person, section, client, client ? clientKey_(client) : '', contact, content];
+    rows.push(last);
+  };
+  const append = (text) => { last[6] = last[6] ? last[6] + ' ' + text : text; };
+
+  body.forEach((line, i) => {
     const sec = line.match(/^■\s*(\d)/);
     if (sec || /^■/.test(line)) {
       const idx = sec ? Number(sec[1]) - 1
@@ -105,25 +112,44 @@ function parseNippo_(raw, created, senderName) {
       return;
     }
     if (!section) return; // 見出しより前の行（「午前お休みをいただきました」など）は飛ばす
+    if (!line.replace(/[・\-\*●○◆\s.。、]/g, '')) return; // 「・」だけの行
+    const next = body[i + 1] || '';
 
-    const m = line.match(/^(?:[・\-\*]\s*)?([^:：]{1,40}?)\s*[:：]\s*(.*)$/);
-    const name = m && m[1].trim();
-    // 「件名: 詳細」のように、コロンの後に空白がある長い行は、前の顧客の続き（廣中さんの書き方）
-    const subLine = last && /^[^:]{1,40}: /.test(line) && name && name.length > 12;
-    const isClient = name && !subLine && !/^https?$/i.test(name) && !/^[\d\s~〜\-]+$/.test(name) && !/^\d{1,2}$/.test(name);
-    if (isClient) {
-      const contact = (name.match(/[(（]([^)）]*)[)）]/) || [])[1] || '';
-      const client = name.replace(/[(（][^)）]*[)）]/g, '').trim();
-      last = [date, person, section, client, clientKey_(client), contact, m[2].trim()];
-      rows.push(last);
-    } else if (last) {
-      last[6] = (last[6] ? last[6] + ' ' : '') + line; // 前の行の続き
-    } else if (!/^(なし|特になし|外勤なし|本日外勤無し|本日外勤なし)$/.test(line)) {
-      last = [date, person, section, '', '', '', line]; // 顧客名のない行（社内作業など）
-      rows.push(last);
+    // 「顧客：内容」。「14:00」のような時刻のコロンは区切りに使わない
+    const m = line.match(/^(?:[・\-\*●○◆]\s*)?([^:：]{1,40}?)\s*[:：](?!\d{2})\s*(.*)$/);
+    const name = m ? m[1].trim() : '';
+
+    // 「担当:」「内容:」「結果:」は、直前の顧客の項目（廣中さんの以前の書き方）
+    if (m && FIELD.test(name)) {
+      if (!last) newRow('', '', '');
+      if (name === '担当' && !last[5]) last[5] = m[2].trim();
+      append(name + ':' + m[2].trim());
+      return;
     }
+    // 「件名: 詳細」のように、コロンの後に空白がある長い行は、前の顧客の続き（廣中さんの書き方）
+    const subLine = last && /^[^:]{1,40}: /.test(line) && name.length > 12;
+    if (m && !subLine && !/^https?$/i.test(name) && !/^[\d\s~〜\-]+$/.test(name)) {
+      const contact = (name.match(/[(（]([^)）]*)[)）]/) || [])[1] || '';
+      newRow(name.replace(/[(（][^)）]*[)）]/g, '').trim(), contact, m[2].trim());
+      return;
+    }
+    // 顧客名だけの短い行の下に「・」や「担当:」が続く書き方（奥山さん・廣中さんの以前の書き方）
+    if (!m && line.length <= 30 && !BULLET.test(line) && !/[。、!！?？]/.test(line) &&
+        (BULLET.test(next) || /^(担当|内容|結果)\s*[:：]/.test(next))) {
+      newRow(line.replace(/[(（][^)）]*[)）]/g, '').trim(), (line.match(/[(（]([^)）]*)[)）]/) || [])[1] || '', '');
+      return;
+    }
+    // 「・顧客 先方様/内容」の書き方（岡本さんの以前の書き方）
+    const slash = line.match(/^[・\-\*●○◆]\s*([^\/／]{1,30})[\/／]\s*(.*)$/);
+    if (slash && !(last && last[3] && !last[6])) {
+      const head2 = slash[1].trim().split(/\s+/);
+      newRow(head2[0], head2.slice(1).join(' '), slash[2].trim());
+      return;
+    }
+    if (last) { append(line); return; } // 前の行の続き
+    if (!/^(なし|特になし|外勤なし|本日外勤無し|本日外勤なし)$/.test(line)) newRow('', '', line); // 顧客名のない行
   });
-  return rows;
+  return rows.filter((r) => r[3] || r[6].replace(/[・\-\*\s]/g, ''));
 }
 
 /** 同じ会社を1つにまとめるための名前（「株式会社」や部署名を外す） */
