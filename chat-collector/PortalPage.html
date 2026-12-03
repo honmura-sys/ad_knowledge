@@ -76,6 +76,24 @@
   .ptitle { font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
   .ptitle .amt { font-weight: normal; color: var(--muted); font-size: 13px; white-space: nowrap; }
   .pid { color: var(--old); font-size: 11px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+  .stat .sl { font-size: 12px; color: var(--muted); }
+  .stat .sv { font-size: 18px; font-weight: 700; }
+  .stat .ss { font-size: 12px; color: var(--muted); }
+  .clip2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .stale { color: #b4233c; }
+  .tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .ctable { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .ctable th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line);
+    cursor: pointer; white-space: nowrap; position: sticky; top: 0; background: var(--card); user-select: none; }
+  .ctable th.on { color: var(--accent); }
+  .ctable td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+  .ctable td.nm { font-weight: 600; white-space: normal; min-width: 160px; }
+  .ctable td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ctable tbody tr { cursor: pointer; }
+  .ctable tbody tr:hover { background: var(--bg); }
+  .ctable .sub2 { font-size: 11px; color: var(--muted); }
   mark { background: #fff2a8; color: inherit; padding: 0 1px; border-radius: 2px; }
   button.link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); font-weight: 600; cursor: pointer; }
   button.link:hover { text-decoration: underline; }
@@ -110,7 +128,7 @@
   var S = { tab: 'ds', month: '', kind: '', station: '', latest: true, q: '' };
   var thumbs = {};
   var N = null;          // 日報データ（顧客カルテを開いたときに読み込む）
-  var K = { mode: 'client', client: '', person: '', q: '', all: false, sq: '', period: '', sec: '', show: '' };
+  var K = { mode: 'list', type: '', stale: false, sort: 'last', dir: -1, client: '', person: '', q: '', all: false, sq: '', period: '', sec: '', show: '' };
   var requested = {};
 
   function esc(s) {
@@ -214,7 +232,7 @@
 
   // ---- 顧客カルテ ----
   var SECTIONS = ['外勤・商談', '進行・事務', '共有・相談', '明日の予定'];
-  var KMODES = [['client', '顧客別'], ['search', '本文検索'], ['trend', '動向']];
+  var KMODES = [['list', '顧客一覧'], ['client', '顧客カルテ'], ['search', '本文検索'], ['trend', '動向']];
   function typeOf(key) { return (N.types && N.types[key]) || '要確認'; }
   function shown(key) { var t = typeOf(key); return K.all || (t !== '社内・その他' && t !== '取引先'); }
   function typeTag(key) { var t = typeOf(key); return t !== '顧客' ? ' <span class="tag oldv">' + esc(t) + '</span>' : ''; }
@@ -253,6 +271,7 @@
     var html = '<div class="bar">' + KMODES.map(function (m) {
       return '<button class="chip' + (K.mode === m[0] ? ' on' : '') + '" data-kmode="' + m[0] + '">' + m[1] + '</button>';
     }).join('') + '<a class="chip" href="' + esc(N.url) + '">日報データ・名寄せ</a></div>';
+    if (K.mode === 'list') return html + renderNippoList(people);
     if (K.mode === 'search') return html + renderNippoSearch(people);
     if (K.mode === 'trend') return html + renderNippoTrend(people);
     return html + renderNippoClient(people);
@@ -284,10 +303,21 @@
       '　<span class="pid">' + esc(p.id) + '</span></div></div>';
   }
 
-  function renderNippoClient(people) {
+  // 案件の状態：失注・中止 / 完了 / 進行中
+  function pState(p) { return /失注|中止|キャンセル|不採用/.test(p.status) ? 'lost' : /完了|請求|入金/.test(p.status) ? 'done' : 'active'; }
+
+  // 顧客ごとの集計（一覧・カルテで共通）。担当の絞り込みと「顧客以外も表示」を反映する
+  function buildClients() {
+    var today = ymd(new Date());
     var clients = {};
     var add = function (key) {
-      return clients[key] || (clients[key] = { key: key, count: 0, projects: 0, last: '', people: [], names: [] });
+      return clients[key] || (clients[key] = { key: key, type: typeOf(key), count: 0, projects: [], last: '', lastContact: '',
+        people: {}, names: [], active: 0, activeAmt: 0, doneAmt: 0, next: null });
+    };
+    var addPerson = function (c, name) {
+      if (!name) return;
+      var k = Object.keys(c.people).filter(function (x) { return samePerson(x, name); })[0] || name;
+      c.people[k] = (c.people[k] || 0) + 1;
     };
     N.entries.forEach(function (e) {
       if (K.person && e[1] !== K.person) return;
@@ -295,20 +325,95 @@
       var c = add(e[3]);
       c.count++;
       if (e[0] > c.last) c.last = e[0];
-      if (c.people.indexOf(e[1]) < 0) c.people.push(e[1]);
+      if (e[0] > c.lastContact) c.lastContact = e[0];
+      addPerson(c, e[1]);
       if (c.names.indexOf(e[4]) < 0) c.names.push(e[4]);
+      // 次の予定：日報の「明日の予定」のうち、直近7日以内に書かれたもの
+      if (e[2] === '明日の予定' && daysAgo(e[0], today) <= 7 && (!c.next || e[0] > c.next.date)) c.next = { date: e[0], who: e[1], text: e[6] };
     });
     Object.keys(N.projects || {}).forEach(function (key) {
       if (!shown(key)) return;
       var ps = projOf(key);
       if (!ps.length) return;
       var c = add(key);
-      c.projects = ps.length;
+      c.projects = ps;
       ps.forEach(function (p) {
         if (p.date > c.last) c.last = p.date;
-        if (p.sales && !c.people.some(function (x) { return samePerson(x, p.sales); })) c.people.push(p.sales);
+        addPerson(c, p.sales);
+        var st = pState(p);
+        if (st === 'active') { c.active++; c.activeAmt += p.amount; }
+        if (st === 'done') c.doneAmt += p.amount;
       });
     });
+    Object.keys(clients).forEach(function (k) {
+      var c = clients[k], ppl = c.people;
+      c.main = Object.keys(ppl).sort(function (a, b) { return ppl[b] - ppl[a]; })[0] || '';
+      c.peopleList = Object.keys(ppl).sort(function (a, b) { return ppl[b] - ppl[a]; });
+      c.days = c.last ? daysAgo(c.last, today) : 9999;
+    });
+    return clients;
+  }
+
+  // 顧客一覧（表）
+  var LIST_COLS = [
+    ['key', '顧客名'], ['type', '種別'], ['main', '主担当'], ['last', '最終接触'], ['active', '進行中の案件'], ['doneAmt', '今期の売上'], ['count', '日報']];
+  function renderNippoList(people) {
+    var clients = buildClients();
+    var list = Object.keys(clients).map(function (k) { return clients[k]; }).filter(function (c) {
+      if (K.type && c.type !== K.type) return false;
+      if (K.stale && c.days <= 60) return false;
+      return match(K.q, [c.key].concat(c.names));
+    });
+    var col = K.sort || 'last', dir = K.dir || -1;
+    list.sort(function (a, b) {
+      var x = a[col], y = b[col];
+      if (col === 'active') { x = a.activeAmt + a.active * 1e12; y = b.activeAmt + b.active * 1e12; }
+      return (x < y ? -1 : x > y ? 1 : 0) * dir || (a.last < b.last ? 1 : -1);
+    });
+    var types = ['顧客', '見込み客', '要確認'].concat(K.all ? ['取引先', '社内・その他'] : []);
+    var html = '<div class="bar"><input type="search" id="kq" placeholder="顧客名で探す（例：福山大学、尾道）" value="' + esc(K.q) + '">' +
+      '<select id="ktype"><option value="">全種別</option>' + types.map(function (t) {
+        return '<option' + (K.type === t ? ' selected' : '') + '>' + t + '</option>';
+      }).join('') + '</select>' + personSelect(people) +
+      '<label class="check"><input type="checkbox" id="kstale"' + (K.stale ? ' checked' : '') + '>60日以上接触なし</label>' +
+      '<label class="check"><input type="checkbox" id="kall"' + (K.all ? ' checked' : '') + '>顧客以外も表示</label></div>';
+    if (!list.length) return html + '<div class="empty">該当する顧客はありません。</div>';
+    var sumActive = 0, sumDone = 0;
+    list.forEach(function (c) { sumActive += c.activeAmt; sumDone += c.doneAmt; });
+    html += '<div class="note" style="margin:0 0 8px">' + list.length + '社・進行中の案件 ' + yen(sumActive) + '・今期の売上 ' + yen(sumDone) +
+      '（金額は案件管理の売値・税抜。行を押すとカルテを開きます）</div>' +
+      '<div class="tablewrap"><table class="ctable"><thead><tr>' + LIST_COLS.map(function (c) {
+        return '<th data-ksort="' + c[0] + '"' + (col === c[0] ? ' class="on"' : '') + '>' + c[1] + (col === c[0] ? (dir < 0 ? ' ▼' : ' ▲') : '') + '</th>';
+      }).join('') + '</tr></thead><tbody>' + list.slice(0, 500).map(function (c) {
+        return '<tr data-client="' + esc(c.key) + '"><td class="nm">' + esc(c.key) + '</td>' +
+          '<td>' + (c.type !== '顧客' ? '<span class="tag oldv">' + esc(c.type) + '</span>' : '顧客') + '</td>' +
+          '<td>' + esc(c.main) + '</td>' +
+          '<td' + (c.days > 60 ? ' class="stale"' : '') + '>' + esc(c.last) + '<div class="sub2">' + (c.days < 9999 ? c.days + '日前' : '') + '</div></td>' +
+          '<td>' + (c.active ? c.active + '件<div class="sub2">' + yen(c.activeAmt) + '</div>' : '') + '</td>' +
+          '<td class="num">' + yen(c.doneAmt) + '</td>' +
+          '<td class="num">' + (c.count || '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + (list.length > 500 ? '<div class="note">上位500社まで表示しています。</div>' : '');
+    return html;
+  }
+
+  // カルテ上部のサマリー
+  function summaryHtml(c) {
+    var today = ymd(new Date());
+    var card = function (label, value, sub) {
+      return '<div class="stat"><div class="sl">' + label + '</div><div class="sv">' + value + '</div>' + (sub ? '<div class="ss">' + sub + '</div>' : '') + '</div>';
+    };
+    var lost = c.projects.filter(function (p) { return pState(p) === 'lost'; }).length;
+    var done = c.projects.filter(function (p) { return pState(p) === 'done'; }).length;
+    return '<div class="stats">' +
+      card('今期の売上', c.doneAmt ? yen(c.doneAmt) : '—', '完了 ' + done + '件' + (lost ? '・失注/中止 ' + lost + '件' : '')) +
+      card('進行中の案件', c.active ? c.active + '件' : 'なし', c.active ? yen(c.activeAmt) : '') +
+      card('最終接触', c.last ? esc(c.last) : '—', c.last ? '<span' + (c.days > 60 ? ' class="stale"' : '') + '>' + c.days + '日前</span>' + (c.lastContact ? '・日報 ' + esc(c.lastContact) : '') : '') +
+      card('次の予定', c.next ? esc(c.next.date) + ' ' + esc(c.next.who) : 'なし', c.next ? '<span class="clip2">' + esc(c.next.text) + '</span>' : '直近7日の日報「明日の予定」から') +
+      '</div>';
+  }
+
+  function renderNippoClient(people) {
+    var clients = buildClients();
     var list = Object.keys(clients).map(function (k) { return clients[k]; })
       .filter(function (c) { return match(K.q, [c.key].concat(c.names)); })
       .sort(function (a, b) { return a.last < b.last ? 1 : a.last > b.last ? -1 : b.count - a.count; });
@@ -321,8 +426,8 @@
     html += '<div class="karte"><div class="clients">' + list.slice(0, 400).map(function (c) {
       return '<button data-client="' + esc(c.key) + '"' + (c.key === K.client ? ' class="on"' : '') + '>' +
         '<div class="cname">' + esc(c.key) + typeTag(c.key) + '</div><div class="cmeta">' +
-        (c.count ? '日報' + c.count + '件' : '') + (c.count && c.projects ? '・' : '') + (c.projects ? '案件' + c.projects + '件' : '') +
-        '・最終 ' + esc(c.last) + '・' + esc(c.people.join('、')) + '</div></button>';
+        (c.count ? '日報' + c.count + '件' : '') + (c.count && c.projects.length ? '・' : '') + (c.projects.length ? '案件' + c.projects.length + '件' : '') +
+        '・最終 ' + esc(c.last) + '・' + esc(c.peopleList.join('、')) + '</div></button>';
     }).join('') + '</div>';
 
     var c = clients[K.client];
@@ -345,6 +450,7 @@
     items.sort(function (a, b) { return a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : b[1] - a[1]; });
 
     html += '<section class="timeline"><h2>' + esc(c.key) + typeTag(c.key) + '</h2>' +
+      summaryHtml(c) +
       '<div class="alias">日報' + c.count + '件・案件' + ps.length + '件' +
       (c.names.length > 1 || (c.names[0] && c.names[0] !== c.key) ? '　日報での書き方：' + esc(c.names.join('／')) : '') + '</div>' +
       '<div class="who">' + (Object.keys(sales).length ? '<div><b>営業</b> ' + who(sales) + '</div>' : '') +
@@ -489,6 +595,17 @@
     if (kperiod) kperiod.addEventListener('change', function () { K.period = kperiod.value; render(); });
     var ksec = document.getElementById('ksec');
     if (ksec) ksec.addEventListener('change', function () { K.sec = ksec.value; render(); });
+    view.querySelectorAll('[data-ksort]').forEach(function (th) {
+      th.addEventListener('click', function () {
+        var col = th.getAttribute('data-ksort');
+        if (K.sort === col) K.dir = -K.dir; else { K.sort = col; K.dir = (col === 'key' || col === 'type' || col === 'main') ? 1 : -1; }
+        render();
+      });
+    });
+    var ktype = document.getElementById('ktype');
+    if (ktype) ktype.addEventListener('change', function () { K.type = ktype.value; render(); });
+    var kstale = document.getElementById('kstale');
+    if (kstale) kstale.addEventListener('change', function () { K.stale = kstale.checked; render(); });
     view.querySelectorAll('[data-kshow]').forEach(function (b) {
       b.addEventListener('click', function () {
         var box = document.querySelector('.clients'), top = box ? box.scrollTop : 0;
